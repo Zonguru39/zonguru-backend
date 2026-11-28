@@ -456,9 +456,11 @@ app.post("/api/auth/login",async(req,res)=>{
     const requestDetails=requestDeviceDetails(req);
     const safeIp=requestDetails.ip;
     const ua=requestDetails.device;
-    await recordAdminActivity("login",user,req);
-    try{await Notification.create({userId:user._id,type:"login_security",title:"New login",text:"A login to your account was recorded.",metadata:{loginAt,device:ua,ip:safeIp}});}
-    catch(logError){console.error("login security notification failed",logError.message);}
+    // Audit and security notifications are supplementary: do not hold the
+    // authentication response open while these background writes complete.
+    void recordAdminActivity("login",user,req);
+    void Notification.create({userId:user._id,type:"login_security",title:"New login",text:"A login to your account was recorded.",metadata:{loginAt,device:ua,ip:safeIp}})
+      .catch(logError=>console.error("login security notification failed",logError.message));
     res.json({success:true,token:signUser(user),user:publicUser(user)});
   }catch(e){
     console.error("login",e);
