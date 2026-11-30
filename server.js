@@ -422,6 +422,22 @@ app.post("/api/auth/register",async(req,res)=>{
   }
 });
 /* Login: username/email OR phone number + password */
+/* Dedicated staging admin login. Credentials are supplied via Render environment variables. */
+app.post("/api/admin/login",async(req,res)=>{
+ try{
+  const username=String(req.body?.username||"").trim();const password=String(req.body?.password||"");
+  const expectedUsername=String(process.env.STAGING_ADMIN_USERNAME||"admin");const expectedPassword=String(process.env.STAGING_ADMIN_PASSWORD||"");
+  if(!expectedPassword)return res.status(503).json({success:false,message:"Staging admin password is not configured"});
+  if(username!==expectedUsername||password!==expectedPassword)return res.status(401).json({success:false,message:"Invalid admin credentials"});
+  const admin={id:"staging-superadmin",username:expectedUsername,role:"admin",adminType:"superadmin",roleLabel:"Main Admin",displayName:"Owner"};
+  const token=jwt.sign(admin,JWT_SECRET,{expiresIn:"12h"});res.set("Cache-Control","no-store");res.json({success:true,token,admin:{username:admin.username,adminType:admin.adminType,roleLabel:admin.roleLabel,displayName:admin.displayName}});
+ }catch(e){console.error("staging admin login",e);res.status(500).json({success:false,message:"Admin login failed"});}
+});
+app.get("/api/admin/me",auth,async(req,res)=>{
+ if(req.auth?.adminType!=="superadmin"||req.auth?.id!=="staging-superadmin")return res.status(403).json({success:false,message:"Admin only"});
+ res.set("Cache-Control","no-store");res.json({success:true,admin:{username:req.auth.username,adminType:"superadmin",roleLabel:"Main Admin",displayName:"Owner"}});
+});
+
 app.post("/api/auth/login",async(req,res)=>{
   try{
     const username=String(req.body?.username||"").trim();
