@@ -2064,6 +2064,14 @@ async function ensureProductCatalog(){
   }
 }
 
+
+// Staging Gallery Feed storage (single editable feed document)
+const GalleryFeedSchema=new mongoose.Schema({key:{type:String,unique:true,default:"gallery"},updatedAt:{type:Date,default:Date.now},videos:{type:Array,default:[]},photos:{type:Array,default:[]},sourcePolicy:{type:String,default:"Use only content you own, license, or have permission to display."}},{collection:"staging_gallery_feed"});
+const GalleryFeed=mongoose.model("GalleryFeed",GalleryFeedSchema);
+function galleryEntryList(items){if(!Array.isArray(items)||items.length>500)throw new Error("Each gallery list must contain up to 500 entries");return items.map(x=>{const title=String(x?.title||"").trim(),url=String(x?.url||"").trim(),thumbnail=String(x?.thumbnail||"").trim();if(!title||title.length>200)throw new Error("Entry title is required (max 200 characters)");for(const v of [url,...(thumbnail?[thumbnail]:[])]){const u=new URL(v);if(!["http:","https:"].includes(u.protocol))throw new Error("Only HTTP/HTTPS URLs are allowed");}const item={title,url};if(thumbnail)item.thumbnail=thumbnail;return item;});}
+app.get("/api/gallery/feed",async(req,res)=>{try{const f=await GalleryFeed.findOne({key:"gallery"}).lean();res.set("Cache-Control","no-store");res.json({updatedAt:f?.updatedAt||null,videos:f?.videos||[],photos:f?.photos||[],sourcePolicy:f?.sourcePolicy||"Use only authorized content."});}catch(e){res.status(500).json({success:false,message:"Feed load failed"});}});
+app.put("/api/admin/gallery/feed",auth,admin,async(req,res)=>{try{if(req.auth?.adminType!=="superadmin"||req.auth?.id!=="staging-superadmin")return res.status(403).json({success:false,message:"Main staging admin only"});const videos=galleryEntryList(req.body?.videos||[]),photos=galleryEntryList(req.body?.photos||[]);const updatedAt=new Date();const feed=await GalleryFeed.findOneAndUpdate({key:"gallery"},{$set:{videos,photos,updatedAt,sourcePolicy:"Use only content you own, license, or have permission to display."}},{upsert:true,new:true});res.set("Cache-Control","no-store");res.json({success:true,updatedAt:feed.updatedAt,videos:feed.videos,photos:feed.photos});}catch(e){res.status(400).json({success:false,message:e.message||"Unable to save feed"});}});
+
 async function start(){
   if(!MONGO_URL)throw new Error("MONGO_URL is not configured");
   await mongoose.connect(MONGO_URL);
