@@ -184,6 +184,23 @@ const MessageSchema=new mongoose.Schema({
 const User=mongoose.model("User",UserSchema);
 const Product=mongoose.model("Product",ProductSchema);
 const Transaction=mongoose.model("Transaction",TransactionSchema);
+const ActivationSchema=new mongoose.Schema({
+ userId:{type:mongoose.Schema.Types.ObjectId,required:true,index:true},
+ orderNumber:{type:String,required:true,unique:true,index:true},
+ title:{type:String,default:"VIP Channel Activation"},
+ choice:{type:String,default:"Pure"},
+ amountUSDT:{type:Number,required:true,min:0.01},
+ displayAmount:{type:Number,required:true,min:0.01},
+ currency:{type:String,default:"USDT"},
+ profitRate:{type:Number,required:true},
+ profitUSDT:{type:Number,required:true},
+ status:{type:String,enum:["active","completed"],default:"active",index:true},
+ startedAt:{type:Date,default:Date.now},
+ completesAt:{type:Date,required:true,index:true},
+ completedAt:{type:Date,default:null}
+},{collection:"vip_channel_activations"});
+const Activation=mongoose.model("Activation",ActivationSchema);
+
 const Message=mongoose.model("Message",MessageSchema);
 const AnnouncementSchema=new mongoose.Schema({
   title:{type:String,default:""},
@@ -666,6 +683,83 @@ app.post("/api/me/vip-channel/pin/verify",auth,async(req,res)=>{
     res.json({success:true,channelToken:issueVipChannelToken(user),expiresIn:1800,message:"VIP Channel unlocked"});
   }catch(e){console.error("VIP Channel PIN verification",e);res.status(500).json({success:false,message:"Unable to verify VIP Channel PIN"});}
 });
+
+async function settleDueActivations(){
+ const due=await Activation.find({status:"active",completesAt:{$lte:new Date()}}).select("_id").limit(100).lean();
+ for(const row of due){
+  let session;
+  try{
+   session=await mongoose.startSession();
+   await session.withTransaction(async()=>{
+    const activation=await Activation.findOneAndUpdate({_id:row._id,status:"active",completesAt:{$lte:new Date()}},{$set:{status:"completed",completedAt:new Date()}},{new:true,session});
+    if(!activation)return;
+    const user=await User.findById(activation.userId).session(session);
+    if(!user)throw new Error("Activation owner not found");
+    const wallet=walletMap(user);
+    const credit=Number((Number(activation.amountUSDT)+Number(activation.profitUSDT)).toFixed(2));
+    setWalletBalance(user,"USDT",Number((Number(wallet.USDT||0)+credit).toFixed(2)));
+    user.totalProfit=Number((Number(user.totalProfit||0)+Number(activation.profitUSDT)).toFixed(2));
+    syncLegacyBalance(user);
+    await user.save({session});
+    await Transaction.create([{userId:user._id,type:"activation_return",amount:credit,currency:"USDT",convertedAmountUSDT:credit,status:"approved",note:"VIP Channel activation completed: "+activation.orderNumber}],{session});
+    await Notification.create([{userId:user._id,type:"activation_completed",title:"Activation Successful",text:"Your activation has completed. Principal and configured profit were credited to your balance.",metadata:{activationId:String(activation._id),orderNumber:activation.orderNumber,profitUSDT:activation.profitUSDT}}],{session});
+   });
+  }catch(e){console.error("Settle VIP Channel activation",row._id,e.message);}
+  finally{if(session)await session.endSession();}
+ }
+}
+app.get("/api/me/vip-channel/activations",auth,vipChannelAccess,async(req,res)=>{
+ if(!vipChannelUserOnly(req,res))return;
+ try{
+  await settleDueActivations();
+  const [items,user]=await Promise.all([
+   Activation.find({userId:req.auth.id}).sort({startedAt:-1}).limit(100).lean(),
+   User.findById(req.auth.id)
+  ]);
+  const active=items.find(x=>x.status==="active")||null;
+  res.set("Cache-Control","no-store");
+  res.json({success:true,items,active,balanceUSDT:Number(walletMap(user||{}).USDT||0)});
+ }catch(e){console.error("Load VIP Channel activations",e);res.status(500).json({success:false,message:"Unable to load activation records"});}
+});
+app.post("/api/me/vip-channel/activations",auth,vipChannelAccess,async(req,res)=>{
+ if(!vipChannelUserOnly(req,res))return;
+ let session;
+ try{
+  const amount=Number(req.body?.amount),currency=normCurrency(req.body?.currency||"USDT");
+  if(!Number.isFinite(amount)||amount<=0)return res.status(400).json({success:false,message:"Enter a valid activation amount"});
+  const amountUSDT=Number(convertCurrencyAmount(amount,currency,"USDT").toFixed(2));
+  if(!Number.isFinite(amountUSDT)||amountUSDT<=0)return res.status(400).json({success:false,message:"Invalid converted activation amount"});
+  const setting=await PlatformSetting.findOne({key:"vip_channel_activation_profit"}).lean();
+  const rate=Number(setting?.value?.rate??3);
+  if(![3,6,9,12,25].includes(rate))return res.status(503).json({success:false,message:"Activation profit rate is not configured"});
+  const profitUSDT=Number((amountUSDT*rate/100).toFixed(2));
+  const now=new Date(),completesAt=new Date(now.getTime()+5*60*1000);
+  const orderNumber="ZGA-"+now.toISOString().replace(/[-:.TZ]/g,"").slice(0,14)+"-"+new mongoose.Types.ObjectId().toString().slice(-6).toUpperCase();
+  session=await mongoose.startSession();let created;
+  await session.withTransaction(async()=>{
+   const user=await User.findById(req.auth.id).session(session);
+   if(!user||user.role!=="user")throw Object.assign(new Error("User not found"),{status:404});
+   const wallet=walletMap(user),available=Number(wallet.USDT||0);
+   if(available<amountUSDT)throw Object.assign(new Error("Insufficient balance"),{status:400});
+   setWalletBalance(user,"USDT",Number((available-amountUSDT).toFixed(2)));
+   syncLegacyBalance(user);await user.save({session});
+   const docs=await Activation.create([{userId:user._id,orderNumber,title:String(req.body?.title||"VIP Channel Activation").slice(0,120),choice:String(req.body?.choice||"Pure").slice(0,40),amountUSDT,displayAmount:Number(amount.toFixed(2)),currency,profitRate:rate,profitUSDT,status:"active",startedAt:now,completesAt}],{session});
+   created=docs[0];
+   await Transaction.create([{userId:user._id,type:"activation_debit",amount,currency,convertedAmountUSDT:amountUSDT,status:"approved",note:"VIP Channel activation started: "+orderNumber}],{session});
+  });
+  res.status(201).json({success:true,activation:created,balanceUSDT:Number((Number((await User.findById(req.auth.id).lean())?.balance||0)).toFixed(2)),message:"Activation Successful"});
+ }catch(e){console.error("Start VIP Channel activation",e);res.status(e.status||500).json({success:false,message:e.message||"Unable to start activation"});}
+ finally{if(session)await session.endSession();}
+});
+app.get("/api/admin/vip-channel/activation-settings",auth,admin,async(req,res)=>{
+ if(req.auth?.adminType!=="superadmin"||req.auth?.id!=="staging-superadmin")return res.status(403).json({success:false,message:"Main staging admin only"});
+ try{const s=await PlatformSetting.findOne({key:"vip_channel_activation_profit"}).lean();res.set("Cache-Control","no-store");res.json({success:true,rate:Number(s?.value?.rate??3),allowedRates:[3,6,9,12,25]});}catch(e){res.status(500).json({success:false,message:"Unable to load activation settings"});}
+});
+app.put("/api/admin/vip-channel/activation-settings",auth,admin,async(req,res)=>{
+ if(req.auth?.adminType!=="superadmin"||req.auth?.id!=="staging-superadmin")return res.status(403).json({success:false,message:"Main staging admin only"});
+ try{const rate=Number(req.body?.rate);if(![3,6,9,12,25].includes(rate))return res.status(400).json({success:false,message:"Choose 3%, 6%, 9%, 12% or 25%"});const setting=await PlatformSetting.findOneAndUpdate({key:"vip_channel_activation_profit"},{$set:{value:{rate},updatedAt:new Date()}},{upsert:true,new:true,setDefaultsOnInsert:true});res.json({success:true,rate:Number(setting.value.rate)});}catch(e){console.error("Save activation settings",e);res.status(500).json({success:false,message:"Unable to save activation settings"});}
+});
+
 app.get("/api/me/vip-channel/content",auth,vipChannelAccess,async(req,res)=>{
   if(!vipChannelUserOnly(req,res))return;
   try{
@@ -890,6 +984,8 @@ app.get("/api/tasks/current",auth,async(req,res)=>{
       // If a fresh deployment has not run catalog seeding yet, seed it now.
       if(!candidates.length){
         await ensureProductCatalog();
+  await settleDueActivations();
+  setInterval(()=>settleDueActivations().catch(e=>console.error("Activation settlement worker",e)),15000).unref();
         candidates=await Product.find({
           active:true,
           requiredVip:{$lte:vipLevel}
