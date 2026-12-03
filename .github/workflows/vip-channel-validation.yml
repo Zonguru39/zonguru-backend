@@ -4,14 +4,20 @@ on:
     paths:
       - "server.js"
       - ".github/workflows/vip-channel-validation.yml"
+      - "package.json"
+permissions:
+  contents: write
+
 jobs:
   syntax:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref }}
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
       - name: Check backend JavaScript syntax
         run: node --check server.js
       - name: Install dependencies without lifecycle scripts
@@ -42,4 +48,17 @@ jobs:
           }
           console.log('Audit summary:', JSON.stringify(report.metadata?.vulnerabilities || {}));
           if (!Object.keys(vulnerabilities).length) console.log('No known vulnerabilities found.');
+          else process.exit(1);
           NODE
+      - name: Commit audited lockfile to PR branch
+        if: github.event_name == 'pull_request'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package-lock.json
+          if git diff --cached --quiet; then
+            echo "Lockfile is unchanged."
+          else
+            git commit -m "Add audited npm lockfile"
+            git push origin "HEAD:refs/heads/${GITHUB_HEAD_REF}"
+          fi
