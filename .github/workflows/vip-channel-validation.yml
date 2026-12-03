@@ -50,6 +50,30 @@ jobs:
           if (!Object.keys(vulnerabilities).length) console.log('No known vulnerabilities found.');
           else process.exit(1);
           NODE
+      - name: Smoke test live backend and admin login routes
+        env:
+          BACKEND_URL: https://zonguru-jack-api.onrender.com
+          ADMIN_URL: https://zonguru-admin.onrender.com
+        run: |
+          health_code=$(curl -sS --max-time 30 -o /tmp/backend-health.json -w '%{http_code}' "$BACKEND_URL/health")
+          if [ "$health_code" != "200" ]; then
+            echo "Backend health returned HTTP $health_code"
+            cat /tmp/backend-health.json
+            exit 1
+          fi
+          backend_login_code=$(curl -sS --max-time 30 -o /tmp/backend-login.json -w '%{http_code}' -X POST "$BACKEND_URL/api/auth/login" -H "Content-Type: application/json" --data '{"username":"__zonguru_smoke_user_not_found__","password":"invalid-smoke-password"}')
+          if [ "$backend_login_code" != "401" ]; then
+            echo "Backend invalid-credential login returned HTTP $backend_login_code"
+            cat /tmp/backend-login.json
+            exit 1
+          fi
+          admin_login_code=$(curl -sS --max-time 30 -o /tmp/admin-login.json -w '%{http_code}' -X POST "$ADMIN_URL/api/admin/login" -H "Content-Type: application/json" --data '{"username":"__zonguru_smoke_admin_not_found__","password":"invalid-smoke-password"}')
+          if [ "$admin_login_code" != "401" ]; then
+            echo "Admin invalid-credential login returned HTTP $admin_login_code"
+            cat /tmp/admin-login.json
+            exit 1
+          fi
+          echo "Backend health is 200; both login routes correctly reject invalid credentials with 401."
       - name: Commit audited lockfile to PR branch
         if: github.event_name == 'pull_request'
         run: |
