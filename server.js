@@ -1034,8 +1034,6 @@ app.get("/api/tasks/current",auth,async(req,res)=>{
       // If a fresh deployment has not run catalog seeding yet, seed it now.
       if(!candidates.length){
         await ensureProductCatalog();
-  await settleDueActivations();
-  setInterval(()=>settleDueActivations().catch(e=>console.error("Activation settlement worker",e)),15000).unref();
         candidates=await Product.find({
           active:true,
           requiredVip:{$lte:vipLevel}
