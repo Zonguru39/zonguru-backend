@@ -762,7 +762,7 @@ app.post("/api/admin/vip-channel/items",auth,admin,async(req,res)=>{
   const type=String(req.body?.type||"");const title=String(req.body?.title||"").trim();const caption=String(req.body?.caption||"").trim();const image=String(req.body?.image||"").trim();const sortOrder=Number(req.body?.sortOrder||0);
   if(!["banner","entry","gallery"].includes(type))return res.status(400).json({success:false,message:"Choose a valid image type"});
   if(!title||title.length>120||caption.length>240)return res.status(400).json({success:false,message:"Enter a title and keep the caption within 240 characters"});
-  if(!/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(image)||image.length>12*1024*1024)return res.status(400).json({success:false,message:"Upload a valid image no larger than 9 MB"});
+  if(!/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(image)||image.length>13*1024*1024)return res.status(400).json({success:false,message:"Upload a valid image no larger than 9 MB"});
   if(!Number.isInteger(sortOrder)||sortOrder<0||sortOrder>9999)return res.status(400).json({success:false,message:"Sort order must be from 0 to 9999"});
   const item=await VipChannelMedia.create({type,title,caption,image,sortOrder,active:req.body?.active!==false,updatedAt:new Date()});
   res.status(201).json({success:true,item:cleanVipChannelMedia(item.toObject())});
@@ -775,7 +775,7 @@ app.put("/api/admin/vip-channel/items/:id",auth,admin,async(req,res)=>{
   const type=String(req.body?.type||"");const title=String(req.body?.title||"").trim();const caption=String(req.body?.caption||"").trim();const image=String(req.body?.image||"").trim();const sortOrder=Number(req.body?.sortOrder||0);
   if(!["banner","entry","gallery"].includes(type))return res.status(400).json({success:false,message:"Choose a valid image type"});
   if(!title||title.length>120||caption.length>240)return res.status(400).json({success:false,message:"Enter a title and keep the caption within 240 characters"});
-  if(!/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(image)||image.length>12*1024*1024)return res.status(400).json({success:false,message:"Upload a valid image no larger than 9 MB"});
+  if(!/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(image)||image.length>13*1024*1024)return res.status(400).json({success:false,message:"Upload a valid image no larger than 9 MB"});
   if(!Number.isInteger(sortOrder)||sortOrder<0||sortOrder>9999)return res.status(400).json({success:false,message:"Sort order must be from 0 to 9999"});
   const item=await VipChannelMedia.findByIdAndUpdate(req.params.id,{$set:{type,title,caption,image,sortOrder,active:req.body?.active!==false,updatedAt:new Date()}},{new:true,runValidators:true});
   if(!item)return res.status(404).json({success:false,message:"VIP Channel image not found"});
