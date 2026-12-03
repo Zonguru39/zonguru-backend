@@ -9,7 +9,7 @@ const app = express();
 app.use(cors({
   origin: true,
   methods: ["GET","POST","PUT","PATCH","DELETE","OPTIONS"],
-  allowedHeaders: ["Content-Type","Authorization"]
+  allowedHeaders: ["Content-Type","Authorization","X-Vip-Channel-Token"]
 }));
 app.options("*", cors());
 app.use(express.json({limit:"14mb"}));
@@ -60,6 +60,9 @@ const UserSchema=new mongoose.Schema({
   emailVerified:{type:Boolean,default:true},
   passwordHash:{type:String,required:true},
   withdrawalPasswordHash:{type:String,default:""},
+  vipChannelPinHash:{type:String,default:"",select:false},
+  vipChannelPinFailedAttempts:{type:Number,default:0,min:0,max:5},
+  vipChannelPinBlockedUntil:{type:Date,default:null},
   bankAccounts:[{bankName:{type:String,required:true},accountName:{type:String,required:true},accountNumber:{type:String,required:true},additionalDetails:{type:String,default:""},createdAt:{type:Date,default:Date.now}}],
   role:{type:String,default:"user"},
   balance:{type:Number,default:0},
@@ -181,6 +184,23 @@ const MessageSchema=new mongoose.Schema({
 const User=mongoose.model("User",UserSchema);
 const Product=mongoose.model("Product",ProductSchema);
 const Transaction=mongoose.model("Transaction",TransactionSchema);
+const ActivationSchema=new mongoose.Schema({
+ userId:{type:mongoose.Schema.Types.ObjectId,required:true,index:true},
+ orderNumber:{type:String,required:true,unique:true,index:true},
+ title:{type:String,default:"VIP Channel Activation"},
+ choice:{type:String,default:"Pure"},
+ amountUSDT:{type:Number,required:true,min:0.01},
+ displayAmount:{type:Number,required:true,min:0.01},
+ currency:{type:String,default:"USDT"},
+ profitRate:{type:Number,required:true},
+ profitUSDT:{type:Number,required:true},
+ status:{type:String,enum:["active","completed"],default:"active",index:true},
+ startedAt:{type:Date,default:Date.now},
+ completesAt:{type:Date,required:true,index:true},
+ completedAt:{type:Date,default:null}
+},{collection:"vip_channel_activations"});
+const Activation=mongoose.model("Activation",ActivationSchema);
+
 const Message=mongoose.model("Message",MessageSchema);
 const AnnouncementSchema=new mongoose.Schema({
   title:{type:String,default:""},
@@ -233,6 +253,21 @@ const PlatformSettingSchema=new mongoose.Schema({
 },{collection:"platform_settings"});
 const PlatformSetting=mongoose.model("PlatformSetting",PlatformSettingSchema);
 
+const VipChannelMediaSchema=new mongoose.Schema({
+  type:{type:String,enum:["banner","entry","gallery"],required:true,index:true},
+  title:{type:String,default:"",maxlength:120},
+  caption:{type:String,default:"",maxlength:240},
+  image:{type:String,required:true},
+  sortOrder:{type:Number,default:0,min:0,max:9999},
+  active:{type:Boolean,default:true,index:true},
+  createdAt:{type:Date,default:Date.now},
+  updatedAt:{type:Date,default:Date.now}
+},{collection:"vip_channel_media"});
+const VipChannelMedia=mongoose.model("VipChannelMedia",VipChannelMediaSchema);
+function cleanVipChannelMedia(item){
+  return {id:String(item._id),type:item.type,title:item.title||"",caption:item.caption||"",image:item.image||"",sortOrder:Number(item.sortOrder||0),active:item.active!==false,createdAt:item.createdAt||null,updatedAt:item.updatedAt||null};
+}
+
 
 
 app.disable("x-powered-by");
@@ -259,6 +294,7 @@ app.get("/",(req,res)=>res.json({success:true,service:"Zonguru Backend",status:"
 
 app.get("/api/public/events",async(req,res)=>{try{const setting=await PlatformSetting.findOne({key:"events_content"}).lean();res.set("Cache-Control","no-store");const v=setting?.value||{};res.json({success:true,event:{title:String(v.title||"Salary List"),text:String(v.text||""),image:String(v.image||""),updatedAt:setting?.updatedAt||null}})}catch(e){res.status(500).json({success:false,message:"Failed to load Events content"})}});
 app.put("/api/internal/events",async(req,res)=>{try{const key=String(req.headers["x-deposit-settings-key"]||"");if(!process.env.DEPOSIT_SETTINGS_KEY||key!==process.env.DEPOSIT_SETTINGS_KEY)return res.status(401).json({success:false,message:"Unauthorized"});const title=String(req.body?.title||"").trim(),text=String(req.body?.text||"").trim(),image=String(req.body?.image||"").trim();if(title.length>120||text.length>8000)return res.status(400).json({success:false,message:"Title or event text is too long"});if(image&&(!/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(image)||image.length>14000000))return res.status(400).json({success:false,message:"Image must be PNG, JPG, WEBP or GIF and no larger than 10 MB"});const setting=await PlatformSetting.findOneAndUpdate({key:"events_content"},{$set:{value:{title,text,image},updatedAt:new Date()}},{upsert:true,new:true,setDefaultsOnInsert:true});res.json({success:true,event:setting.value,message:"Events content saved"})}catch(e){console.error("Save Events content:",e.message);res.status(500).json({success:false,message:"Failed to save Events content"})}});
+
 app.get("/api/public/deposit-addresses",async(req,res)=>{
   try{
     const setting=await PlatformSetting.findOne({key:"deposit_addresses"}).lean();
@@ -557,6 +593,214 @@ async function userProfitPeriods(userId,now=new Date()){
   for(const row of rows){const t=new Date(row.createdAt||0).getTime(),profit=Number(row.commission||0);if(!Number.isFinite(profit))continue;if(t>=w.monthStart.getTime())month+=profit;if(t>=w.weekStart.getTime())week+=profit;if(t>=w.dayStart.getTime())today+=profit;}
   return {todayProfit:Number(today.toFixed(2)),weeklyProfit:Number(week.toFixed(2)),monthlyProfit:Number(month.toFixed(2))};
 }
+
+function vipChannelAccess(req,res,next){
+  try{
+    const accessToken=String(req.headers["x-vip-channel-token"]||"");
+    const payload=jwt.verify(accessToken,JWT_SECRET);
+    if(payload.scope!=="vip-channel"||String(payload.id)!==String(req.auth?.id))throw new Error("Invalid VIP Channel access");
+    req.vipChannelAccess=payload;
+    next();
+  }catch{return res.status(401).json({success:false,message:"VIP Channel lock expired. Please unlock again."});}
+}
+function vipChannelUserOnly(req,res){
+  if(req.auth?.role!=="user"){res.status(403).json({success:false,message:"Platform user account required"});return false;}
+  return true;
+}
+function issueVipChannelToken(user){
+  return jwt.sign({id:String(user._id),scope:"vip-channel"},JWT_SECRET,{expiresIn:"30m"});
+}
+app.get("/api/me/vip-channel/status",auth,async(req,res)=>{
+  if(!vipChannelUserOnly(req,res))return;
+  try{
+    const user=await User.findById(req.auth.id).select("+vipChannelPinHash");
+    if(!user)return res.status(404).json({success:false,message:"User not found"});
+    res.set("Cache-Control","no-store");
+    res.json({success:true,hasPin:Boolean(user.vipChannelPinHash)});
+  }catch(e){console.error("VIP Channel lock status",e);res.status(500).json({success:false,message:"Unable to check VIP Channel lock"});}
+});
+app.post("/api/me/vip-channel/pin/setup",auth,async(req,res)=>{
+  if(!vipChannelUserOnly(req,res))return;
+  try{
+    const pin=String(req.body?.pin||"");
+    if(!/^\d{6}$/.test(pin))return res.status(400).json({success:false,message:"PIN must contain exactly 6 digits"});
+    const user=await User.findById(req.auth.id).select("+vipChannelPinHash");
+    if(!user)return res.status(404).json({success:false,message:"User not found"});
+    if(user.vipChannelPinHash)return res.status(409).json({success:false,message:"A VIP Channel lock is already set. Enter your PIN to unlock."});
+    const pinHash=hashPassword(pin);
+    const saved=await User.updateOne(
+      {_id:user._id,$or:[{vipChannelPinHash:{$exists:false}},{vipChannelPinHash:null},{vipChannelPinHash:""}]},
+      {$set:{vipChannelPinHash:pinHash,vipChannelPinFailedAttempts:0,vipChannelPinBlockedUntil:null}}
+    );
+    if(!saved.modifiedCount)return res.status(409).json({success:false,message:"A VIP Channel lock is already set. Enter your PIN to unlock."});
+    res.set("Cache-Control","no-store");
+    res.json({success:true,channelToken:issueVipChannelToken(user),expiresIn:1800,message:"VIP Channel lock saved"});
+  }catch(e){console.error("VIP Channel PIN setup",e);res.status(500).json({success:false,message:"Unable to save VIP Channel lock"});}
+});
+app.post("/api/me/vip-channel/pin/verify",auth,async(req,res)=>{
+  if(!vipChannelUserOnly(req,res))return;
+  try{
+    const pin=String(req.body?.pin||"");
+    if(!/^\d{6}$/.test(pin))return res.status(400).json({success:false,message:"Enter your 6-digit PIN"});
+    const user=await User.findById(req.auth.id).select("+vipChannelPinHash");
+    if(!user)return res.status(404).json({success:false,message:"User not found"});
+    if(!user.vipChannelPinHash)return res.status(409).json({success:false,message:"Set a VIP Channel lock first"});
+    const now=new Date(),blockedUntil=user.vipChannelPinBlockedUntil?new Date(user.vipChannelPinBlockedUntil):null;
+    if(blockedUntil&&blockedUntil.getTime()>now.getTime())return res.status(429).json({success:false,message:"Too many incorrect PIN attempts. Try again later.",retryAfterSeconds:Math.ceil((blockedUntil.getTime()-now.getTime())/1000)});
+    if(!verifyPassword(pin,user.vipChannelPinHash)){
+      const failedUser=await User.findByIdAndUpdate(user._id,{$inc:{vipChannelPinFailedAttempts:1}},{new:true}).select("vipChannelPinFailedAttempts vipChannelPinBlockedUntil");
+      if(!failedUser)return res.status(404).json({success:false,message:"User not found"});
+      const failed=Number(failedUser.vipChannelPinFailedAttempts||0);
+      const concurrentBlock=failedUser.vipChannelPinBlockedUntil?new Date(failedUser.vipChannelPinBlockedUntil):null;
+      if(failed>=5){
+        const lockUntil=new Date(Date.now()+15*60*1000);
+        await User.updateOne({_id:user._id},{$set:{vipChannelPinFailedAttempts:0,vipChannelPinBlockedUntil:lockUntil}});
+        return res.status(429).json({success:false,message:"Too many incorrect PIN attempts. Try again in 15 minutes.",retryAfterSeconds:900});
+      }
+      if(concurrentBlock&&concurrentBlock.getTime()>Date.now())return res.status(429).json({success:false,message:"Too many incorrect PIN attempts. Try again later.",retryAfterSeconds:Math.ceil((concurrentBlock.getTime()-Date.now())/1000)});
+      return res.status(401).json({success:false,message:"Incorrect PIN. Please try again.",remainingAttempts:Math.max(0,5-failed)});
+    }
+    await User.updateOne({_id:user._id},{$set:{vipChannelPinFailedAttempts:0,vipChannelPinBlockedUntil:null}});
+    res.set("Cache-Control","no-store");
+    res.json({success:true,channelToken:issueVipChannelToken(user),expiresIn:1800,message:"VIP Channel unlocked"});
+  }catch(e){console.error("VIP Channel PIN verification",e);res.status(500).json({success:false,message:"Unable to verify VIP Channel PIN"});}
+});
+
+async function settleDueActivations(){
+ const due=await Activation.find({status:"active",completesAt:{$lte:new Date()}}).select("_id").limit(100).lean();
+ for(const row of due){
+  let session;
+  try{
+   session=await mongoose.startSession();
+   await session.withTransaction(async()=>{
+    const activation=await Activation.findOneAndUpdate({_id:row._id,status:"active",completesAt:{$lte:new Date()}},{$set:{status:"completed",completedAt:new Date()}},{new:true,session});
+    if(!activation)return;
+    const user=await User.findById(activation.userId).session(session);
+    if(!user)throw new Error("Activation owner not found");
+    const wallet=walletMap(user);
+    const credit=Number((Number(activation.amountUSDT)+Number(activation.profitUSDT)).toFixed(2));
+    setWalletBalance(user,"USDT",Number((Number(wallet.USDT||0)+credit).toFixed(2)));
+    user.totalProfit=Number((Number(user.totalProfit||0)+Number(activation.profitUSDT)).toFixed(2));
+    syncLegacyBalance(user);
+    await user.save({session});
+    await Transaction.create([{userId:user._id,type:"activation_return",amount:credit,currency:"USDT",convertedAmountUSDT:credit,status:"approved",note:"VIP Channel activation completed: "+activation.orderNumber}],{session});
+    await Notification.create([{userId:user._id,type:"activation_completed",title:"Activation Successful",text:"Your activation has completed. Principal and configured profit were credited to your balance.",metadata:{activationId:String(activation._id),orderNumber:activation.orderNumber,profitUSDT:activation.profitUSDT}}],{session});
+   });
+  }catch(e){console.error("Settle VIP Channel activation",row._id,e.message);}
+  finally{if(session)await session.endSession();}
+ }
+}
+// Settle activations on the server even when the user closes the browser.
+const vipActivationSettlementTimer=setInterval(()=>{
+ if(mongoose.connection.readyState===1)settleDueActivations().catch(e=>console.error("VIP Channel activation scheduler",e));
+},15000);
+if(typeof vipActivationSettlementTimer.unref==="function")vipActivationSettlementTimer.unref();
+app.get("/api/me/vip-channel/activations",auth,vipChannelAccess,async(req,res)=>{
+ if(!vipChannelUserOnly(req,res))return;
+ try{
+  await settleDueActivations();
+  const [items,user]=await Promise.all([
+   Activation.find({userId:req.auth.id}).sort({startedAt:-1}).limit(100).lean(),
+   User.findById(req.auth.id)
+  ]);
+  const active=items.find(x=>x.status==="active")||null;
+  res.set("Cache-Control","no-store");
+  res.json({success:true,items,active,balanceUSDT:Number(walletMap(user||{}).USDT||0)});
+ }catch(e){console.error("Load VIP Channel activations",e);res.status(500).json({success:false,message:"Unable to load activation records"});}
+});
+app.post("/api/me/vip-channel/activations",auth,vipChannelAccess,async(req,res)=>{
+ if(!vipChannelUserOnly(req,res))return;
+ let session;
+ try{
+  const amount=Number(req.body?.amount),currency=normCurrency(req.body?.currency||"USDT");
+  if(!Number.isFinite(amount)||amount<=0)return res.status(400).json({success:false,message:"Enter a valid activation amount"});
+  const amountUSDT=Number(convertCurrencyAmount(amount,currency,"USDT").toFixed(2));
+  if(!Number.isFinite(amountUSDT)||amountUSDT<=0)return res.status(400).json({success:false,message:"Invalid converted activation amount"});
+  const setting=await PlatformSetting.findOne({key:"vip_channel_activation_profit"}).lean();
+  const rate=Number(setting?.value?.rate??3);
+  if(![3,6,9,12,25].includes(rate))return res.status(503).json({success:false,message:"Activation profit rate is not configured"});
+  const profitUSDT=Number((amountUSDT*rate/100).toFixed(2));
+  const now=new Date(),completesAt=new Date(now.getTime()+5*60*1000);
+  const orderNumber="ZGA-"+now.toISOString().replace(/[-:.TZ]/g,"").slice(0,14)+"-"+new mongoose.Types.ObjectId().toString().slice(-6).toUpperCase();
+  session=await mongoose.startSession();let created;
+  await session.withTransaction(async()=>{
+   const user=await User.findById(req.auth.id).session(session);
+   if(!user||user.role!=="user")throw Object.assign(new Error("User not found"),{status:404});
+   const existingActive=await Activation.findOne({userId:user._id,status:"active"}).session(session);
+   if(existingActive)throw Object.assign(new Error("An activation is already in progress"),{status:409});
+   const wallet=walletMap(user),available=Number(wallet.USDT||0);
+   if(available<amountUSDT)throw Object.assign(new Error("Insufficient balance"),{status:400});
+   setWalletBalance(user,"USDT",Number((available-amountUSDT).toFixed(2)));
+   syncLegacyBalance(user);await user.save({session});
+   const docs=await Activation.create([{userId:user._id,orderNumber,title:String(req.body?.title||"VIP Channel Activation").slice(0,120),choice:String(req.body?.choice||"Pure").slice(0,40),amountUSDT,displayAmount:Number(amount.toFixed(2)),currency,profitRate:rate,profitUSDT,status:"active",startedAt:now,completesAt}],{session});
+   created=docs[0];
+   await Transaction.create([{userId:user._id,type:"activation_debit",amount,currency,convertedAmountUSDT:amountUSDT,status:"approved",note:"VIP Channel activation started: "+orderNumber}],{session});
+  });
+  const refreshedUser=await User.findById(req.auth.id).lean();
+  res.status(201).json({success:true,activation:created,balanceUSDT:Number((Number(walletMap(refreshedUser||{}).USDT||0)).toFixed(2)),message:"Activation Successful"});
+ }catch(e){console.error("Start VIP Channel activation",e);res.status(e.status||500).json({success:false,message:e.message||"Unable to start activation"});}
+ finally{if(session)await session.endSession();}
+});
+app.get("/api/admin/vip-channel/activation-settings",auth,admin,async(req,res)=>{
+ if(req.auth?.adminType!=="superadmin")return res.status(403).json({success:false,message:"Main admin only"});
+ try{const s=await PlatformSetting.findOne({key:"vip_channel_activation_profit"}).lean();res.set("Cache-Control","no-store");res.json({success:true,rate:Number(s?.value?.rate??3),allowedRates:[3,6,9,12,25]});}catch(e){res.status(500).json({success:false,message:"Unable to load activation settings"});}
+});
+app.put("/api/admin/vip-channel/activation-settings",auth,admin,async(req,res)=>{
+ if(req.auth?.adminType!=="superadmin")return res.status(403).json({success:false,message:"Main admin only"});
+ try{const rate=Number(req.body?.rate);if(![3,6,9,12,25].includes(rate))return res.status(400).json({success:false,message:"Choose 3%, 6%, 9%, 12% or 25%"});const setting=await PlatformSetting.findOneAndUpdate({key:"vip_channel_activation_profit"},{$set:{value:{rate},updatedAt:new Date()}},{upsert:true,new:true,setDefaultsOnInsert:true});res.json({success:true,rate:Number(setting.value.rate)});}catch(e){console.error("Save activation settings",e);res.status(500).json({success:false,message:"Unable to save activation settings"});}
+});
+
+// Main-admin-only gallery management for VIP Channel media.
+app.get("/api/admin/vip-channel",auth,admin,async(req,res)=>{
+ if(req.auth?.adminType!=="superadmin")return res.status(403).json({success:false,message:"Main admin only"});
+ try{const items=await VipChannelMedia.find({}).sort({type:1,sortOrder:1,createdAt:-1}).lean();res.set("Cache-Control","no-store");res.json({success:true,items:items.map(cleanVipChannelMedia)});}
+ catch(e){console.error("List VIP Channel media",e);res.status(500).json({success:false,message:"Unable to load VIP Channel images"});}
+});
+app.post("/api/admin/vip-channel/items",auth,admin,async(req,res)=>{
+ if(req.auth?.adminType!=="superadmin")return res.status(403).json({success:false,message:"Main admin only"});
+ try{
+  const type=String(req.body?.type||"");const title=String(req.body?.title||"").trim();const caption=String(req.body?.caption||"").trim();const image=String(req.body?.image||"").trim();const sortOrder=Number(req.body?.sortOrder||0);
+  if(!["banner","entry","gallery"].includes(type))return res.status(400).json({success:false,message:"Choose a valid image type"});
+  if(!title||title.length>120||caption.length>240)return res.status(400).json({success:false,message:"Enter a title and keep the caption within 240 characters"});
+  if(!/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(image)||image.length>13*1024*1024)return res.status(400).json({success:false,message:"Upload a valid image no larger than 9 MB"});
+  if(!Number.isInteger(sortOrder)||sortOrder<0||sortOrder>9999)return res.status(400).json({success:false,message:"Sort order must be from 0 to 9999"});
+  const item=await VipChannelMedia.create({type,title,caption,image,sortOrder,active:req.body?.active!==false,updatedAt:new Date()});
+  res.status(201).json({success:true,item:cleanVipChannelMedia(item.toObject())});
+ }catch(e){console.error("Create VIP Channel media",e);res.status(500).json({success:false,message:"Unable to save VIP Channel image"});}
+});
+app.put("/api/admin/vip-channel/items/:id",auth,admin,async(req,res)=>{
+ if(req.auth?.adminType!=="superadmin")return res.status(403).json({success:false,message:"Main admin only"});
+ try{
+  if(!mongoose.isValidObjectId(req.params.id))return res.status(400).json({success:false,message:"Invalid image ID"});
+  const type=String(req.body?.type||"");const title=String(req.body?.title||"").trim();const caption=String(req.body?.caption||"").trim();const image=String(req.body?.image||"").trim();const sortOrder=Number(req.body?.sortOrder||0);
+  if(!["banner","entry","gallery"].includes(type))return res.status(400).json({success:false,message:"Choose a valid image type"});
+  if(!title||title.length>120||caption.length>240)return res.status(400).json({success:false,message:"Enter a title and keep the caption within 240 characters"});
+  if(!/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(image)||image.length>13*1024*1024)return res.status(400).json({success:false,message:"Upload a valid image no larger than 9 MB"});
+  if(!Number.isInteger(sortOrder)||sortOrder<0||sortOrder>9999)return res.status(400).json({success:false,message:"Sort order must be from 0 to 9999"});
+  const item=await VipChannelMedia.findByIdAndUpdate(req.params.id,{$set:{type,title,caption,image,sortOrder,active:req.body?.active!==false,updatedAt:new Date()}},{new:true,runValidators:true});
+  if(!item)return res.status(404).json({success:false,message:"VIP Channel image not found"});
+  res.json({success:true,item:cleanVipChannelMedia(item.toObject())});
+ }catch(e){console.error("Update VIP Channel media",e);res.status(500).json({success:false,message:"Unable to update VIP Channel image"});}
+});
+app.delete("/api/admin/vip-channel/items/:id",auth,admin,async(req,res)=>{
+ if(req.auth?.adminType!=="superadmin")return res.status(403).json({success:false,message:"Main admin only"});
+ try{
+  if(!mongoose.isValidObjectId(req.params.id))return res.status(400).json({success:false,message:"Invalid image ID"});
+  const item=await VipChannelMedia.findByIdAndDelete(req.params.id);
+  if(!item)return res.status(404).json({success:false,message:"VIP Channel image not found"});
+  res.json({success:true,message:"VIP Channel image deleted"});
+ }catch(e){console.error("Delete VIP Channel media",e);res.status(500).json({success:false,message:"Unable to delete VIP Channel image"});}
+});
+
+app.get("/api/me/vip-channel/content",auth,vipChannelAccess,async(req,res)=>{
+  if(!vipChannelUserOnly(req,res))return;
+  try{
+    const items=await VipChannelMedia.find({active:true}).sort({type:1,sortOrder:1,createdAt:-1}).lean();
+    res.set("Cache-Control","no-store");
+    res.json({success:true,items:items.map(cleanVipChannelMedia)});
+  }catch(e){console.error("VIP Channel content",e);res.status(500).json({success:false,message:"Unable to load VIP Channel content"});}
+});
+
 app.get("/api/me/announcements",auth,async(req,res)=>{
   try{
     const rows=await Announcement.find({
@@ -1801,6 +2045,9 @@ app.put("/api/admin/users/:id/bank-accounts",auth,admin,async(req,res)=>{
     res.json({success:true,message:"User bank information updated",bankAccounts:(saved.bankAccounts||[]).map(a=>({id:a._id,bankName:a.bankName,accountName:a.accountName,accountNumber:a.accountNumber,additionalDetails:a.additionalDetails||"",createdAt:a.createdAt}))});
   }catch(e){console.error("Admin update user bank accounts",e);res.status(500).json({success:false,message:"Unable to update bank information"});}
 });
+app.post("/api/admin/users/:id/reset-vip-channel-pin",auth,admin,async(req,res)=>{
+ try{if(!mongoose.isValidObjectId(req.params.id))return res.status(400).json({success:false,message:"Invalid user id"});const pin=String(req.body?.newPin||"");if(!/^\d{6}$/.test(pin))return res.status(400).json({success:false,message:"VIP Channel PIN must be exactly 6 digits"});const user=await User.findById(req.params.id);if(!user||user.role!=="user")return res.status(404).json({success:false,message:"Platform user not found"});if(req.auth?.adminType!=="superadmin"&&String(user.ownerAdminId||"")!==String(req.auth.id))return res.status(403).json({success:false,message:"You may only manage your assigned users"});user.vipChannelPinHash=hashPassword(pin);user.vipChannelPinFailedAttempts=0;user.vipChannelPinBlockedUntil=null;await user.save();const saved=await User.findById(user._id).select("+vipChannelPinHash role");if(!saved||saved.role!=="user"||!verifyPassword(pin,saved.vipChannelPinHash))return res.status(500).json({success:false,message:"VIP Channel PIN reset could not be verified"});res.set("Cache-Control","no-store");res.json({success:true,pinChanged:true,message:"VIP Channel PIN reset successfully"});}catch(e){console.error("Admin reset VIP Channel PIN",e);res.status(500).json({success:false,message:"Unable to reset VIP Channel PIN"});}
+});
 app.post("/api/admin/users/:id/reset-password",auth,admin,async(req,res)=>{
   try{
     if(!mongoose.isValidObjectId(req.params.id))
@@ -1942,6 +2189,14 @@ async function ensureProductCatalog(){
     await p.save();
   }
 }
+
+
+// Staging Gallery Feed storage (single editable feed document)
+const GalleryFeedSchema=new mongoose.Schema({key:{type:String,unique:true,default:"gallery"},updatedAt:{type:Date,default:Date.now},videos:{type:Array,default:[]},photos:{type:Array,default:[]},sourcePolicy:{type:String,default:"Use only content you own, license, or have permission to display."}},{collection:"staging_gallery_feed"});
+const GalleryFeed=mongoose.model("GalleryFeed",GalleryFeedSchema);
+function galleryEntryList(items){if(!Array.isArray(items)||items.length>500)throw new Error("Each gallery list must contain up to 500 entries");return items.map(x=>{const title=String(x?.title||"").trim(),url=String(x?.url||"").trim(),thumbnail=String(x?.thumbnail||"").trim();if(!title||title.length>200)throw new Error("Entry title is required (max 200 characters)");for(const v of [url,...(thumbnail?[thumbnail]:[])]){const u=new URL(v);if(!["http:","https:"].includes(u.protocol))throw new Error("Only HTTP/HTTPS URLs are allowed");}const item={title,url};if(thumbnail)item.thumbnail=thumbnail;return item;});}
+app.get("/api/gallery/feed",async(req,res)=>{try{const f=await GalleryFeed.findOne({key:"gallery"}).lean();res.set("Cache-Control","no-store");res.json({updatedAt:f?.updatedAt||null,videos:f?.videos||[],photos:f?.photos||[],sourcePolicy:f?.sourcePolicy||"Use only authorized content."});}catch(e){res.status(500).json({success:false,message:"Feed load failed"});}});
+app.put("/api/admin/gallery/feed",auth,admin,async(req,res)=>{try{if(req.auth?.adminType!=="superadmin")return res.status(403).json({success:false,message:"Main admin only"});const videos=galleryEntryList(req.body?.videos||[]),photos=galleryEntryList(req.body?.photos||[]);const updatedAt=new Date();const feed=await GalleryFeed.findOneAndUpdate({key:"gallery"},{$set:{videos,photos,updatedAt,sourcePolicy:"Use only content you own, license, or have permission to display."}},{upsert:true,new:true});res.set("Cache-Control","no-store");res.json({success:true,updatedAt:feed.updatedAt,videos:feed.videos,photos:feed.photos});}catch(e){res.status(400).json({success:false,message:e.message||"Unable to save feed"});}});
 
 async function start(){
   if(!MONGO_URL)throw new Error("MONGO_URL is not configured");
