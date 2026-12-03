@@ -760,12 +760,54 @@ app.post("/api/me/vip-channel/activations",auth,vipChannelAccess,async(req,res)=
  finally{if(session)await session.endSession();}
 });
 app.get("/api/admin/vip-channel/activation-settings",auth,admin,async(req,res)=>{
- if(req.auth?.adminType!=="superadmin")return res.status(403).json({success:false,message:"Main staging admin only"});
+ if(req.auth?.adminType!=="superadmin")return res.status(403).json({success:false,message:"Main admin only"});
  try{const s=await PlatformSetting.findOne({key:"vip_channel_activation_profit"}).lean();res.set("Cache-Control","no-store");res.json({success:true,rate:Number(s?.value?.rate??3),allowedRates:[3,6,9,12,25]});}catch(e){res.status(500).json({success:false,message:"Unable to load activation settings"});}
 });
 app.put("/api/admin/vip-channel/activation-settings",auth,admin,async(req,res)=>{
- if(req.auth?.adminType!=="superadmin")return res.status(403).json({success:false,message:"Main staging admin only"});
+ if(req.auth?.adminType!=="superadmin")return res.status(403).json({success:false,message:"Main admin only"});
  try{const rate=Number(req.body?.rate);if(![3,6,9,12,25].includes(rate))return res.status(400).json({success:false,message:"Choose 3%, 6%, 9%, 12% or 25%"});const setting=await PlatformSetting.findOneAndUpdate({key:"vip_channel_activation_profit"},{$set:{value:{rate},updatedAt:new Date()}},{upsert:true,new:true,setDefaultsOnInsert:true});res.json({success:true,rate:Number(setting.value.rate)});}catch(e){console.error("Save activation settings",e);res.status(500).json({success:false,message:"Unable to save activation settings"});}
+});
+
+// Main-admin-only gallery management for VIP Channel media.
+app.get("/api/admin/vip-channel",auth,admin,async(req,res)=>{
+ if(req.auth?.adminType!=="superadmin")return res.status(403).json({success:false,message:"Main admin only"});
+ try{const items=await VipChannelMedia.find({}).sort({type:1,sortOrder:1,createdAt:-1}).lean();res.set("Cache-Control","no-store");res.json({success:true,items:items.map(cleanVipChannelMedia)});}
+ catch(e){console.error("List VIP Channel media",e);res.status(500).json({success:false,message:"Unable to load VIP Channel images"});}
+});
+app.post("/api/admin/vip-channel/items",auth,admin,async(req,res)=>{
+ if(req.auth?.adminType!=="superadmin")return res.status(403).json({success:false,message:"Main admin only"});
+ try{
+  const type=String(req.body?.type||"");const title=String(req.body?.title||"").trim();const caption=String(req.body?.caption||"").trim();const image=String(req.body?.image||"").trim();const sortOrder=Number(req.body?.sortOrder||0);
+  if(!["banner","entry","gallery"].includes(type))return res.status(400).json({success:false,message:"Choose a valid image type"});
+  if(!title||title.length>120||caption.length>240)return res.status(400).json({success:false,message:"Enter a title and keep the caption within 240 characters"});
+  if(!/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(image)||image.length>12*1024*1024)return res.status(400).json({success:false,message:"Upload a valid image no larger than 9 MB"});
+  if(!Number.isInteger(sortOrder)||sortOrder<0||sortOrder>9999)return res.status(400).json({success:false,message:"Sort order must be from 0 to 9999"});
+  const item=await VipChannelMedia.create({type,title,caption,image,sortOrder,active:req.body?.active!==false,updatedAt:new Date()});
+  res.status(201).json({success:true,item:cleanVipChannelMedia(item.toObject())});
+ }catch(e){console.error("Create VIP Channel media",e);res.status(500).json({success:false,message:"Unable to save VIP Channel image"});}
+});
+app.put("/api/admin/vip-channel/items/:id",auth,admin,async(req,res)=>{
+ if(req.auth?.adminType!=="superadmin")return res.status(403).json({success:false,message:"Main admin only"});
+ try{
+  if(!mongoose.isValidObjectId(req.params.id))return res.status(400).json({success:false,message:"Invalid image ID"});
+  const type=String(req.body?.type||"");const title=String(req.body?.title||"").trim();const caption=String(req.body?.caption||"").trim();const image=String(req.body?.image||"").trim();const sortOrder=Number(req.body?.sortOrder||0);
+  if(!["banner","entry","gallery"].includes(type))return res.status(400).json({success:false,message:"Choose a valid image type"});
+  if(!title||title.length>120||caption.length>240)return res.status(400).json({success:false,message:"Enter a title and keep the caption within 240 characters"});
+  if(!/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(image)||image.length>12*1024*1024)return res.status(400).json({success:false,message:"Upload a valid image no larger than 9 MB"});
+  if(!Number.isInteger(sortOrder)||sortOrder<0||sortOrder>9999)return res.status(400).json({success:false,message:"Sort order must be from 0 to 9999"});
+  const item=await VipChannelMedia.findByIdAndUpdate(req.params.id,{$set:{type,title,caption,image,sortOrder,active:req.body?.active!==false,updatedAt:new Date()}},{new:true,runValidators:true});
+  if(!item)return res.status(404).json({success:false,message:"VIP Channel image not found"});
+  res.json({success:true,item:cleanVipChannelMedia(item.toObject())});
+ }catch(e){console.error("Update VIP Channel media",e);res.status(500).json({success:false,message:"Unable to update VIP Channel image"});}
+});
+app.delete("/api/admin/vip-channel/items/:id",auth,admin,async(req,res)=>{
+ if(req.auth?.adminType!=="superadmin")return res.status(403).json({success:false,message:"Main admin only"});
+ try{
+  if(!mongoose.isValidObjectId(req.params.id))return res.status(400).json({success:false,message:"Invalid image ID"});
+  const item=await VipChannelMedia.findByIdAndDelete(req.params.id);
+  if(!item)return res.status(404).json({success:false,message:"VIP Channel image not found"});
+  res.json({success:true,message:"VIP Channel image deleted"});
+ }catch(e){console.error("Delete VIP Channel media",e);res.status(500).json({success:false,message:"Unable to delete VIP Channel image"});}
 });
 
 app.get("/api/me/vip-channel/content",auth,vipChannelAccess,async(req,res)=>{
@@ -2174,7 +2216,7 @@ const GalleryFeedSchema=new mongoose.Schema({key:{type:String,unique:true,defaul
 const GalleryFeed=mongoose.model("GalleryFeed",GalleryFeedSchema);
 function galleryEntryList(items){if(!Array.isArray(items)||items.length>500)throw new Error("Each gallery list must contain up to 500 entries");return items.map(x=>{const title=String(x?.title||"").trim(),url=String(x?.url||"").trim(),thumbnail=String(x?.thumbnail||"").trim();if(!title||title.length>200)throw new Error("Entry title is required (max 200 characters)");for(const v of [url,...(thumbnail?[thumbnail]:[])]){const u=new URL(v);if(!["http:","https:"].includes(u.protocol))throw new Error("Only HTTP/HTTPS URLs are allowed");}const item={title,url};if(thumbnail)item.thumbnail=thumbnail;return item;});}
 app.get("/api/gallery/feed",async(req,res)=>{try{const f=await GalleryFeed.findOne({key:"gallery"}).lean();res.set("Cache-Control","no-store");res.json({updatedAt:f?.updatedAt||null,videos:f?.videos||[],photos:f?.photos||[],sourcePolicy:f?.sourcePolicy||"Use only authorized content."});}catch(e){res.status(500).json({success:false,message:"Feed load failed"});}});
-app.put("/api/admin/gallery/feed",auth,admin,async(req,res)=>{try{if(req.auth?.adminType!=="superadmin")return res.status(403).json({success:false,message:"Main staging admin only"});const videos=galleryEntryList(req.body?.videos||[]),photos=galleryEntryList(req.body?.photos||[]);const updatedAt=new Date();const feed=await GalleryFeed.findOneAndUpdate({key:"gallery"},{$set:{videos,photos,updatedAt,sourcePolicy:"Use only content you own, license, or have permission to display."}},{upsert:true,new:true});res.set("Cache-Control","no-store");res.json({success:true,updatedAt:feed.updatedAt,videos:feed.videos,photos:feed.photos});}catch(e){res.status(400).json({success:false,message:e.message||"Unable to save feed"});}});
+app.put("/api/admin/gallery/feed",auth,admin,async(req,res)=>{try{if(req.auth?.adminType!=="superadmin")return res.status(403).json({success:false,message:"Main admin only"});const videos=galleryEntryList(req.body?.videos||[]),photos=galleryEntryList(req.body?.photos||[]);const updatedAt=new Date();const feed=await GalleryFeed.findOneAndUpdate({key:"gallery"},{$set:{videos,photos,updatedAt,sourcePolicy:"Use only content you own, license, or have permission to display."}},{upsert:true,new:true});res.set("Cache-Control","no-store");res.json({success:true,updatedAt:feed.updatedAt,videos:feed.videos,photos:feed.photos});}catch(e){res.status(400).json({success:false,message:e.message||"Unable to save feed"});}});
 
 async function start(){
   if(!MONGO_URL)throw new Error("MONGO_URL is not configured");
