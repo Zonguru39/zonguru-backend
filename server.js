@@ -451,7 +451,7 @@ app.post("/api/admin/login",async(req,res)=>{
  }catch(e){console.error("staging admin login",e);res.status(500).json({success:false,message:"Admin login failed"});}
 });
 app.get("/api/admin/me",auth,async(req,res)=>{
- if(req.auth?.adminType!=="superadmin"||req.auth?.id!=="staging-superadmin")return res.status(403).json({success:false,message:"Admin only"});
+ if(req.auth?.adminType!=="superadmin")return res.status(403).json({success:false,message:"Admin only"});
  res.set("Cache-Control","no-store");res.json({success:true,admin:{username:req.auth.username,adminType:"superadmin",roleLabel:"Main Admin",displayName:"Owner"}});
 });
 
@@ -708,6 +708,11 @@ async function settleDueActivations(){
   finally{if(session)await session.endSession();}
  }
 }
+// Settle activations on the server even when the user closes the browser.
+const vipActivationSettlementTimer=setInterval(()=>{
+ if(mongoose.connection.readyState===1)settleDueActivations().catch(e=>console.error("VIP Channel activation scheduler",e));
+},15000);
+if(typeof vipActivationSettlementTimer.unref==="function")vipActivationSettlementTimer.unref();
 app.get("/api/me/vip-channel/activations",auth,vipChannelAccess,async(req,res)=>{
  if(!vipChannelUserOnly(req,res))return;
  try{
@@ -739,6 +744,8 @@ app.post("/api/me/vip-channel/activations",auth,vipChannelAccess,async(req,res)=
   await session.withTransaction(async()=>{
    const user=await User.findById(req.auth.id).session(session);
    if(!user||user.role!=="user")throw Object.assign(new Error("User not found"),{status:404});
+   const existingActive=await Activation.findOne({userId:user._id,status:"active"}).session(session);
+   if(existingActive)throw Object.assign(new Error("An activation is already in progress"),{status:409});
    const wallet=walletMap(user),available=Number(wallet.USDT||0);
    if(available<amountUSDT)throw Object.assign(new Error("Insufficient balance"),{status:400});
    setWalletBalance(user,"USDT",Number((available-amountUSDT).toFixed(2)));
@@ -747,16 +754,17 @@ app.post("/api/me/vip-channel/activations",auth,vipChannelAccess,async(req,res)=
    created=docs[0];
    await Transaction.create([{userId:user._id,type:"activation_debit",amount,currency,convertedAmountUSDT:amountUSDT,status:"approved",note:"VIP Channel activation started: "+orderNumber}],{session});
   });
-  res.status(201).json({success:true,activation:created,balanceUSDT:Number((Number((await User.findById(req.auth.id).lean())?.balance||0)).toFixed(2)),message:"Activation Successful"});
+  const refreshedUser=await User.findById(req.auth.id).lean();
+  res.status(201).json({success:true,activation:created,balanceUSDT:Number((Number(walletMap(refreshedUser||{}).USDT||0)).toFixed(2)),message:"Activation Successful"});
  }catch(e){console.error("Start VIP Channel activation",e);res.status(e.status||500).json({success:false,message:e.message||"Unable to start activation"});}
  finally{if(session)await session.endSession();}
 });
 app.get("/api/admin/vip-channel/activation-settings",auth,admin,async(req,res)=>{
- if(req.auth?.adminType!=="superadmin"||req.auth?.id!=="staging-superadmin")return res.status(403).json({success:false,message:"Main staging admin only"});
+ if(req.auth?.adminType!=="superadmin")return res.status(403).json({success:false,message:"Main staging admin only"});
  try{const s=await PlatformSetting.findOne({key:"vip_channel_activation_profit"}).lean();res.set("Cache-Control","no-store");res.json({success:true,rate:Number(s?.value?.rate??3),allowedRates:[3,6,9,12,25]});}catch(e){res.status(500).json({success:false,message:"Unable to load activation settings"});}
 });
 app.put("/api/admin/vip-channel/activation-settings",auth,admin,async(req,res)=>{
- if(req.auth?.adminType!=="superadmin"||req.auth?.id!=="staging-superadmin")return res.status(403).json({success:false,message:"Main staging admin only"});
+ if(req.auth?.adminType!=="superadmin")return res.status(403).json({success:false,message:"Main staging admin only"});
  try{const rate=Number(req.body?.rate);if(![3,6,9,12,25].includes(rate))return res.status(400).json({success:false,message:"Choose 3%, 6%, 9%, 12% or 25%"});const setting=await PlatformSetting.findOneAndUpdate({key:"vip_channel_activation_profit"},{$set:{value:{rate},updatedAt:new Date()}},{upsert:true,new:true,setDefaultsOnInsert:true});res.json({success:true,rate:Number(setting.value.rate)});}catch(e){console.error("Save activation settings",e);res.status(500).json({success:false,message:"Unable to save activation settings"});}
 });
 
@@ -2166,7 +2174,7 @@ const GalleryFeedSchema=new mongoose.Schema({key:{type:String,unique:true,defaul
 const GalleryFeed=mongoose.model("GalleryFeed",GalleryFeedSchema);
 function galleryEntryList(items){if(!Array.isArray(items)||items.length>500)throw new Error("Each gallery list must contain up to 500 entries");return items.map(x=>{const title=String(x?.title||"").trim(),url=String(x?.url||"").trim(),thumbnail=String(x?.thumbnail||"").trim();if(!title||title.length>200)throw new Error("Entry title is required (max 200 characters)");for(const v of [url,...(thumbnail?[thumbnail]:[])]){const u=new URL(v);if(!["http:","https:"].includes(u.protocol))throw new Error("Only HTTP/HTTPS URLs are allowed");}const item={title,url};if(thumbnail)item.thumbnail=thumbnail;return item;});}
 app.get("/api/gallery/feed",async(req,res)=>{try{const f=await GalleryFeed.findOne({key:"gallery"}).lean();res.set("Cache-Control","no-store");res.json({updatedAt:f?.updatedAt||null,videos:f?.videos||[],photos:f?.photos||[],sourcePolicy:f?.sourcePolicy||"Use only authorized content."});}catch(e){res.status(500).json({success:false,message:"Feed load failed"});}});
-app.put("/api/admin/gallery/feed",auth,admin,async(req,res)=>{try{if(req.auth?.adminType!=="superadmin"||req.auth?.id!=="staging-superadmin")return res.status(403).json({success:false,message:"Main staging admin only"});const videos=galleryEntryList(req.body?.videos||[]),photos=galleryEntryList(req.body?.photos||[]);const updatedAt=new Date();const feed=await GalleryFeed.findOneAndUpdate({key:"gallery"},{$set:{videos,photos,updatedAt,sourcePolicy:"Use only content you own, license, or have permission to display."}},{upsert:true,new:true});res.set("Cache-Control","no-store");res.json({success:true,updatedAt:feed.updatedAt,videos:feed.videos,photos:feed.photos});}catch(e){res.status(400).json({success:false,message:e.message||"Unable to save feed"});}});
+app.put("/api/admin/gallery/feed",auth,admin,async(req,res)=>{try{if(req.auth?.adminType!=="superadmin")return res.status(403).json({success:false,message:"Main staging admin only"});const videos=galleryEntryList(req.body?.videos||[]),photos=galleryEntryList(req.body?.photos||[]);const updatedAt=new Date();const feed=await GalleryFeed.findOneAndUpdate({key:"gallery"},{$set:{videos,photos,updatedAt,sourcePolicy:"Use only content you own, license, or have permission to display."}},{upsert:true,new:true});res.set("Cache-Control","no-store");res.json({success:true,updatedAt:feed.updatedAt,videos:feed.videos,photos:feed.photos});}catch(e){res.status(400).json({success:false,message:e.message||"Unable to save feed"});}});
 
 async function start(){
   if(!MONGO_URL)throw new Error("MONGO_URL is not configured");
