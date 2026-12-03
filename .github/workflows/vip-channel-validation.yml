@@ -14,3 +14,32 @@ jobs:
           node-version: 22
       - name: Check backend JavaScript syntax
         run: node --check server.js
+      - name: Install dependencies without lifecycle scripts
+        run: npm install --ignore-scripts
+      - name: Report npm audit findings
+        run: |
+          node <<'NODE'
+          const { execFileSync } = require('node:child_process');
+          let output = '{}';
+          try {
+            output = execFileSync('npm', ['audit', '--json'], {
+              encoding: 'utf8',
+              stdio: ['ignore', 'pipe', 'pipe']
+            });
+          } catch (error) {
+            output = String(error.stdout || '{}');
+          }
+          const report = JSON.parse(output);
+          const vulnerabilities = report.vulnerabilities || {};
+          for (const [name, item] of Object.entries(vulnerabilities)) {
+            console.log(
+              `${String(item.severity || 'unknown').toUpperCase()} ${name} | direct=${item.isDirect} | range=${item.range} | fix=${JSON.stringify(item.fixAvailable)}`
+            );
+            for (const via of item.via || []) {
+              if (typeof via === 'string') console.log(`  via: ${via}`);
+              else console.log(`  via: ${via.name} — ${via.title} — ${via.range}`);
+            }
+          }
+          console.log('Audit summary:', JSON.stringify(report.metadata?.vulnerabilities || {}));
+          if (!Object.keys(vulnerabilities).length) console.log('No known vulnerabilities found.');
+          NODE
