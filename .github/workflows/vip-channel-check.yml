@@ -14,3 +14,12 @@ jobs:
           node-version: 20
       - name: Check backend JavaScript syntax
         run: node --check server.js
+      - name: Report dependency audit findings
+        run: |
+          npm audit --json > audit.json || true
+          node - <<'NODE'
+          const report = require('./audit.json');
+          const entries = Object.entries(report.vulnerabilities || {});
+          if (!entries.length) console.log('No dependency advisories found.');
+          for (const [name, v] of entries) console.log(name + ': ' + v.severity + ', direct=' + v.isDirect + ', fix=' + JSON.stringify(v.fixAvailable));
+          NODE
