@@ -2232,6 +2232,14 @@ app.post("/api/admin/users/:id/balance",auth,admin,async(req,res)=>{
     await session.withTransaction(async()=>{
       const user=await User.findById(req.params.id).session(session);
       if(!user)throw Object.assign(new Error("User not found"),{status:404});
+      // Requests routed from the separate VIP Channel Admin service are restricted
+      // to VIP Channel member accounts only; VIP admins can touch only their own users.
+      if(req.auth?.platformScope==="vip-channel"){
+        if(user.role!=="user"||!user.vipChannelOwnerAdminId)
+          throw Object.assign(new Error("User is not part of the VIP Channel platform"),{status:404});
+        if(req.auth?.adminType==="vip_channel_admin"&&String(user.vipChannelOwnerAdminId)!==String(req.auth.id))
+          throw Object.assign(new Error("User is not assigned to this VIP Channel Admin"),{status:404});
+      }
       const current=Number(walletMap(user).USDT||0);
       const next=Number((current+deltaUSDT).toFixed(2));
       if(next<0)throw Object.assign(new Error("Balance cannot be negative"),{status:400,currentBalance:current});
