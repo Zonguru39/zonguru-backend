@@ -705,7 +705,7 @@ app.get("/api/me/vip-channel/support",auth,vipChannelAccess,async(req,res)=>{
   }
 });
 
-app.get("/api/me/vip-channel/status"app.get("/api/me/vip-channel/status",auth,async(req,res)=>{
+app.get("/api/me/vip-channel/status",auth,async(req,res)=>{
   if(!vipChannelUserOnly(req,res))return;
   try{
     const user=await User.findById(req.auth.id).select("+vipChannelPinHash");
