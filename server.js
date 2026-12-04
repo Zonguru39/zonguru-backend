@@ -132,6 +132,7 @@ const VipChannelAdminSchema=new mongoose.Schema({
   profitRate:{type:Number,default:3,enum:[3,6,9,12,25]},
   minActivationUSDT:{type:Number,default:1,min:0.01},
   maxActivationUSDT:{type:Number,default:100000,min:0.01},
+  supportTelegramUrl:{type:String,default:""},
   createdAt:{type:Date,default:Date.now},
   updatedAt:{type:Date,default:Date.now}
 },{collection:"vip_channel_admins",strict:false});
@@ -688,7 +689,23 @@ function vipChannelUserOnly(req,res){
 function issueVipChannelToken(user){
   return jwt.sign({id:String(user._id),scope:"vip-channel"},JWT_SECRET,{expiresIn:"30m"});
 }
-app.get("/api/me/vip-channel/status",auth,async(req,res)=>{
+
+app.get("/api/me/vip-channel/support",auth,vipChannelAccess,async(req,res)=>{
+  if(!vipChannelUserOnly(req,res))return;
+  try{
+    const user=await User.findById(req.auth.id).select("vipChannelOwnerAdminId").lean();
+    if(!user)return res.status(404).json({success:false,message:"User not found"});
+    const ownerId=String(user.vipChannelOwnerAdminId||"");
+    const owner=ownerId?await VipChannelAdmin.findOne({_id:ownerId,active:true}).select("supportTelegramUrl").lean():null;
+    res.set("Cache-Control","no-store");
+    res.json({success:true,telegramUrl:String(owner?.supportTelegramUrl||"https://t.me/Zonguru_support")});
+  }catch(e){
+    console.error("VIP Channel customer service lookup",e);
+    res.status(500).json({success:false,message:"Unable to load VIP Channel customer service"});
+  }
+});
+
+app.get("/api/me/vip-channel/status"app.get("/api/me/vip-channel/status",auth,async(req,res)=>{
   if(!vipChannelUserOnly(req,res))return;
   try{
     const user=await User.findById(req.auth.id).select("+vipChannelPinHash");
