@@ -2229,6 +2229,7 @@ app.post("/api/admin/users/:id/balance",auth,admin,async(req,res)=>{
         details:{
           adminId:String(req.auth?.id||""),
           adminUsername:actorName,
+          adjustmentId:String(req.body?.adjustmentId||""),
           adjustmentDirection:direction,
           signedAmountUSDT:deltaUSDT,
           inputAmount:amount,
