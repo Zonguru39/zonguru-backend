@@ -2195,34 +2195,68 @@ app.get("/api/admin/users/:id/balances",auth,admin,async(req,res)=>{
   res.json({success:true,balances:walletMap(user)}); 
 });
 app.post("/api/admin/users/:id/balance",auth,admin,async(req,res)=>{
-  // Accept both "amount" and the admin UI's legacy "delta" field.
-  // This keeps older admin clients working while making currency-specific
-  // balance updates reliable.
-  const rawAmount=req.body?.amount ?? req.body?.delta;
-  const amount=Number(rawAmount);
-  const currency=normCurrency(req.body?.currency);
-  if(!Number.isFinite(amount)||amount===0)return res.status(400).json({success:false,message:"Enter a non-zero balance change"});
-  const user=await User.findById(req.params.id);
-  if(!user)return res.status(404).json({success:false,message:"User not found"});
-  const w=walletMap(user);
-  const current=Number(w.USDT||0);
-  const deltaUSDT=Number(convertCurrencyAmount(amount,currency,"USDT").toFixed(2));
-  const next=Number((current+deltaUSDT).toFixed(2));
-  if(next<0)return res.status(400).json({success:false,message:"Balance cannot be negative",currency:"USDT",currentBalance:current});
-  setWalletBalance(user,"USDT",next);
-  if(deltaUSDT>0) applyInsufficientBalanceCredit(user,deltaUSDT);
-  syncLegacyBalance(user);
-  await user.save();
-  const fresh=await User.findById(user._id);
-  res.json({
-    success:true,
-    user:publicUser(fresh),
-    currency:"USDT",
-    amount:deltaUSDT,
-    previousBalance:current,
-    newBalance:Number(walletMap(fresh).USDT||0),
-    balances:{USDT:Number(walletMap(fresh).USDT||0)}
-  });
+  let session;
+  try{
+    // Accept both "amount" and the admin UI's legacy "delta" field.
+    const rawAmount=req.body?.amount ?? req.body?.delta;
+    const amount=Number(rawAmount);
+    const currency=normCurrency(req.body?.currency);
+    if(!Number.isFinite(amount)||amount===0)return res.status(400).json({success:false,message:"Enter a non-zero balance change"});
+    const deltaUSDT=Number(convertCurrencyAmount(amount,currency,"USDT").toFixed(2));
+    if(!Number.isFinite(deltaUSDT)||deltaUSDT===0)return res.status(400).json({success:false,message:"Balance change is too small after currency conversion"});
+    let result;
+    session=await mongoose.startSession();
+    await session.withTransaction(async()=>{
+      const user=await User.findById(req.params.id).session(session);
+      if(!user)throw Object.assign(new Error("User not found"),{status:404});
+      const current=Number(walletMap(user).USDT||0);
+      const next=Number((current+deltaUSDT).toFixed(2));
+      if(next<0)throw Object.assign(new Error("Balance cannot be negative"),{status:400,currentBalance:current});
+      setWalletBalance(user,"USDT",next);
+      if(deltaUSDT>0)applyInsufficientBalanceCredit(user,deltaUSDT);
+      syncLegacyBalance(user);
+      await user.save({session});
+      const actorName=String(req.auth?.username||"Admin").slice(0,80);
+      const direction=deltaUSDT>0?"add":"subtract";
+      await Transaction.create([{
+        userId:user._id,
+        type:deltaUSDT>0?"admin_balance_add":"admin_balance_subtract",
+        amount:Number(Math.abs(deltaUSDT).toFixed(2)),
+        currency:"USDT",
+        convertedAmountUSDT:Number(Math.abs(deltaUSDT).toFixed(2)),
+        status:"approved",
+        note:"Admin balance "+direction+" by "+actorName,
+        details:{
+          adminId:String(req.auth?.id||""),
+          adminUsername:actorName,
+          adjustmentDirection:direction,
+          signedAmountUSDT:deltaUSDT,
+          inputAmount:amount,
+          inputCurrency:currency,
+          previousBalanceUSDT:current,
+          newBalanceUSDT:next
+        },
+        reviewedAt:new Date(),
+        createdAt:new Date()
+      }],{session});
+      result={userId:user._id,previousBalance:current,newBalance:next,amount:deltaUSDT};
+    });
+    const fresh=await User.findById(result.userId);
+    res.json({
+      success:true,
+      user:publicUser(fresh),
+      currency:"USDT",
+      amount:result.amount,
+      previousBalance:result.previousBalance,
+      newBalance:result.newBalance,
+      balances:{USDT:result.newBalance}
+    });
+  }catch(error){
+    console.error("Admin balance adjustment:",error);
+    res.status(error.status||500).json({success:false,message:error.message||"Unable to update balance",currentBalance:error.currentBalance});
+  }finally{
+    if(session)await session.endSession();
+  }
 });
 app.get("/api/admin/products",auth,admin,async(req,res)=>{
   res.json({success:true,products:await Product.find().sort({createdAt:1})});
