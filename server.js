@@ -12,7 +12,7 @@ app.use(cors({
   allowedHeaders: ["Content-Type","Authorization","X-Vip-Channel-Token"]
 }));
 app.options("*", cors());
-app.use(express.json({limit:"14mb"}));
+app.use(express.json({limit:"16mb"}));
 app.use(express.urlencoded({extended:false}));
 
 const PORT = process.env.PORT || 3000;
@@ -1243,6 +1243,29 @@ app.post("/api/products/:id/optimize",auth,async(req,res)=>{
   const rate=Number(p.profitRate||p.dailyRate||0),baseEstimatedProfit=amount*(rate/100),commissionMultiplier=specialTriggered?Math.max(1,Math.min(20,Number(user.insufficientBalanceCommissionMultiplier||1))):1,estimatedProfit=baseEstimatedProfit*commissionMultiplier;
   res.json({success:true,product:p,amount,balanceGuardEnabled:Boolean(p.balanceGuardEnabled),profitRate:rate,estimatedProfit});
 });
+app.post("/api/uploads/deposit-proof",auth,async(req,res)=>{
+  try{
+    const cloudName=String(process.env.CLOUDINARY_CLOUD_NAME||"").trim();
+    const apiKey=String(process.env.CLOUDINARY_API_KEY||"").trim();
+    const apiSecret=String(process.env.CLOUDINARY_API_SECRET||"").trim();
+    if(!cloudName||!apiKey||!apiSecret)return res.status(503).json({success:false,storageNotConfigured:true,message:"Secure image storage is not configured yet"});
+    const dataUrl=String(req.body?.image||"");
+    const match=dataUrl.match(/^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$/i);
+    if(!match)return res.status(400).json({success:false,message:"Upload a valid JPG, PNG or WEBP image"});
+    const buffer=Buffer.from(match[2],"base64");
+    if(!buffer.length||buffer.length>10*1024*1024)return res.status(413).json({success:false,message:"Image must be 10 MB or smaller"});
+    const timestamp=Math.floor(Date.now()/1000);
+    const folder="vip-channel/deposit-proofs";
+    const signature=crypto.createHash("sha1").update("folder="+folder+"&timestamp="+timestamp+apiSecret).digest("hex");
+    const form=new FormData();
+    form.append("file",new Blob([buffer],{type:"image/"+(match[1].toLowerCase()==="jpg"?"jpeg":match[1].toLowerCase())}),"deposit-proof."+match[1].toLowerCase());
+    form.append("api_key",apiKey);form.append("timestamp",String(timestamp));form.append("folder",folder);form.append("signature",signature);
+    const response=await fetch("https://api.cloudinary.com/v1_1/"+encodeURIComponent(cloudName)+"/image/upload",{method:"POST",body:form});
+    const result=await response.json().catch(()=>({}));
+    if(!response.ok||!result.secure_url)return res.status(502).json({success:false,message:"Secure image storage upload failed"});
+    return res.json({success:true,url:result.secure_url,bytes:buffer.length});
+  }catch(e){console.error("deposit proof upload",e);return res.status(500).json({success:false,message:"Unable to upload payment screenshot"});}
+});
 app.post("/api/deposits",auth,async(req,res)=>{
   try{
     const amount=Number(req.body?.amount);
@@ -1254,7 +1277,7 @@ app.post("/api/deposits",auth,async(req,res)=>{
     const method=String(req.body?.method||"");
     const proofImage=String(req.body?.proofImage||"");
     if(!["bank","crypto"].includes(method))return res.status(400).json({success:false,message:"Choose a valid deposit method"});
-    if(!proofImage.startsWith("data:image/")||proofImage.length>750000)return res.status(400).json({success:false,message:"Please attach a valid payment screenshot under the size limit"});
+    if(!(proofImage.startsWith("https://")||(/^data:image\/(jpeg|jpg|png|webp);base64,/.test(proofImage)&&proofImage.length<=750000)))return res.status(400).json({success:false,message:"Please attach a valid payment screenshot"});
     const user=await User.findById(req.auth.id);
     if(!user)return res.status(404).json({success:false,message:"User not found"});
     const convertedAmountUSDT=Number(convertCurrencyAmount(amount,currency,"USDT").toFixed(2));
