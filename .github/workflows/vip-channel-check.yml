@@ -1,7 +1,7 @@
 name: VIP Channel branch checks
 on:
   push:
-    branches: [feature/vip-channel-independent-admin]
+    branches: [feature/vip-channel-independent-admin, feature/vip-channel-gallery]
   pull_request:
     branches: [feature/vip-channel-gallery]
 jobs:
