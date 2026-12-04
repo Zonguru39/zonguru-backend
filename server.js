@@ -291,6 +291,8 @@ const VipChannelMediaSchema=new mongoose.Schema({
   image:{type:String,required:true},
   sortOrder:{type:Number,default:0,min:0,max:9999},
   active:{type:Boolean,default:true,index:true},
+  ownerVipAdminId:{type:String,default:null,index:true},
+  ownerVipAdminUsername:{type:String,default:""},
   createdAt:{type:Date,default:Date.now},
   updatedAt:{type:Date,default:Date.now}
 },{collection:"vip_channel_media"});
@@ -877,7 +879,13 @@ app.delete("/api/admin/vip-channel/items/:id",auth,admin,async(req,res)=>{
 app.get("/api/me/vip-channel/content",auth,vipChannelAccess,async(req,res)=>{
   if(!vipChannelUserOnly(req,res))return;
   try{
-    const items=await VipChannelMedia.find({active:true}).sort({type:1,sortOrder:1,createdAt:-1}).lean();
+    const user=await User.findById(req.auth.id).select("vipChannelOwnerAdminId").lean();
+    if(!user)return res.status(404).json({success:false,message:"User not found"});
+    const owner=String(user.vipChannelOwnerAdminId||"");
+    const ownershipFilter=owner
+      ? {$or:[{ownerVipAdminId:null},{ownerVipAdminId:{$exists:false}},{ownerVipAdminId:owner}]}
+      : {$or:[{ownerVipAdminId:null},{ownerVipAdminId:{$exists:false}}]};
+    const items=await VipChannelMedia.find({active:true,...ownershipFilter}).sort({type:1,sortOrder:1,createdAt:-1}).lean();
     res.set("Cache-Control","no-store");
     res.json({success:true,items:items.map(cleanVipChannelMedia)});
   }catch(e){console.error("VIP Channel content",e);res.status(500).json({success:false,message:"Unable to load VIP Channel content"});}
