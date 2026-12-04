@@ -289,10 +289,11 @@ const PlatformSettingSchema=new mongoose.Schema({
 const PlatformSetting=mongoose.model("PlatformSetting",PlatformSettingSchema);
 
 const VipChannelMediaSchema=new mongoose.Schema({
-  type:{type:String,enum:["banner","entry","gallery"],required:true,index:true},
+  type:{type:String,enum:["banner","entry","gallery","video"],required:true,index:true},
   title:{type:String,default:"",maxlength:120},
   caption:{type:String,default:"",maxlength:240},
-  image:{type:String,required:true},
+  image:{type:String,default:""},
+  videoUrl:{type:String,default:""},
   sortOrder:{type:Number,default:0,min:0,max:9999},
   active:{type:Boolean,default:true,index:true},
   ownerVipAdminId:{type:String,default:null,index:true},
@@ -302,7 +303,7 @@ const VipChannelMediaSchema=new mongoose.Schema({
 },{collection:"vip_channel_media"});
 const VipChannelMedia=mongoose.model("VipChannelMedia",VipChannelMediaSchema);
 function cleanVipChannelMedia(item){
-  return {id:String(item._id),type:item.type,title:item.title||"",caption:item.caption||"",image:item.image||"",sortOrder:Number(item.sortOrder||0),active:item.active!==false,createdAt:item.createdAt||null,updatedAt:item.updatedAt||null};
+  return {id:String(item._id),type:item.type,title:item.title||"",caption:item.caption||"",image:item.image||"",videoUrl:item.videoUrl||"",sortOrder:Number(item.sortOrder||0),active:item.active!==false,createdAt:item.createdAt||null,updatedAt:item.updatedAt||null};
 }
 
 
