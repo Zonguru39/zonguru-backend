@@ -120,6 +120,20 @@ const VipChannelInviteCodeSchema=new mongoose.Schema({
 },{collection:"vip_channel_invite_codes",strict:false});
 const VipChannelInviteCode=mongoose.model("VipChannelInviteCode",VipChannelInviteCodeSchema);
 
+// Shared VIP Channel admin records are managed by the separate admin service.
+// The platform backend reads only activation policy fields from this collection.
+const VipChannelAdminSchema=new mongoose.Schema({
+  username:{type:String,required:true,unique:true,index:true,trim:true},
+  passwordHash:{type:String,required:true,select:false},
+  active:{type:Boolean,default:true,index:true},
+  profitRate:{type:Number,default:3,enum:[3,6,9,12,25]},
+  minActivationUSDT:{type:Number,default:1,min:0.01},
+  maxActivationUSDT:{type:Number,default:100000,min:0.01},
+  createdAt:{type:Date,default:Date.now},
+  updatedAt:{type:Date,default:Date.now}
+},{collection:"vip_channel_admins",strict:false});
+const VipChannelAdmin=mongoose.model("VipChannelAdmin",VipChannelAdminSchema);
+
 const ProductSchema=new mongoose.Schema({
   name:String,description:String,category:String,
   price:{type:Number,default:0},profitRate:{type:Number,default:0},
@@ -768,9 +782,24 @@ app.post("/api/me/vip-channel/activations",auth,vipChannelAccess,async(req,res)=
   if(!Number.isFinite(amount)||amount<=0)return res.status(400).json({success:false,message:"Enter a valid activation amount"});
   const amountUSDT=Number(convertCurrencyAmount(amount,currency,"USDT").toFixed(2));
   if(!Number.isFinite(amountUSDT)||amountUSDT<=0)return res.status(400).json({success:false,message:"Invalid converted activation amount"});
-  const setting=await PlatformSetting.findOne({key:"vip_channel_activation_profit"}).lean();
-  const rate=Number(setting?.value?.rate??3);
+  const activationOwner=await User.findById(req.auth.id).select("vipChannelOwnerAdminId").lean();
+  if(!activationOwner)return res.status(404).json({success:false,message:"User not found"});
+  let rate=3;
+  let minActivationUSDT=0.01;
+  let maxActivationUSDT=Number.MAX_SAFE_INTEGER;
+  if(activationOwner.vipChannelOwnerAdminId){
+    const vipAdmin=await VipChannelAdmin.findOne({_id:activationOwner.vipChannelOwnerAdminId,active:true}).lean();
+    if(!vipAdmin)return res.status(403).json({success:false,message:"Your VIP Channel administrator account is inactive"});
+    rate=Number(vipAdmin.profitRate??3);
+    minActivationUSDT=Number(vipAdmin.minActivationUSDT??1);
+    maxActivationUSDT=Number(vipAdmin.maxActivationUSDT??100000);
+  }else{
+    const setting=await PlatformSetting.findOne({key:"vip_channel_activation_profit"}).lean();
+    rate=Number(setting?.value?.rate??3);
+  }
   if(![3,6,9,12,25].includes(rate))return res.status(503).json({success:false,message:"Activation profit rate is not configured"});
+  if(amountUSDT<minActivationUSDT||amountUSDT>maxActivationUSDT)
+    return res.status(400).json({success:false,message:"Activation amount is outside the allowed range",minActivationUSDT,maxActivationUSDT});
   const profitUSDT=Number((amountUSDT*rate/100).toFixed(2));
   const now=new Date(),completesAt=new Date(now.getTime()+5*60*1000);
   const orderNumber="ZGA-"+now.toISOString().replace(/[-:.TZ]/g,"").slice(0,14)+"-"+new mongoose.Types.ObjectId().toString().slice(-6).toUpperCase();
