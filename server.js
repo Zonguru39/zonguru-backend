@@ -92,6 +92,8 @@ const UserSchema=new mongoose.Schema({
   vipChannelOwnerAdminUsername:{type:String,default:""},
   vipChannelInviteCodeUsed:{type:String,default:""},
   vipChannelJoinedAt:{type:Date,default:null,index:true},
+  vipChannelSuspended:{type:Boolean,default:false,index:true},
+  vipChannelSuspendedAt:{type:Date,default:null},
   recentTaskProductIds:[mongoose.Schema.Types.ObjectId],
   createdAt:{type:Date,default:Date.now}
 });
@@ -663,11 +665,18 @@ async function userProfitPeriods(userId,now=new Date()){
   return {todayProfit:Number(today.toFixed(2)),weeklyProfit:Number(week.toFixed(2)),monthlyProfit:Number(month.toFixed(2))};
 }
 
-function vipChannelAccess(req,res,next){
+async function vipChannelAccess(req,res,next){
   try{
     const accessToken=String(req.headers["x-vip-channel-token"]||"");
     const payload=jwt.verify(accessToken,JWT_SECRET);
     if(payload.scope!=="vip-channel"||String(payload.id)!==String(req.auth?.id))throw new Error("Invalid VIP Channel access");
+    const user=await User.findById(req.auth.id).select("vipChannelSuspended vipChannelOwnerAdminId").lean();
+    if(!user)return res.status(404).json({success:false,message:"User not found"});
+    if(user.vipChannelSuspended)return res.status(403).json({success:false,message:"VIP Channel access has been suspended by your administrator"});
+    if(user.vipChannelOwnerAdminId){
+      const owner=await VipChannelAdmin.findOne({_id:user.vipChannelOwnerAdminId,active:true}).select("_id").lean();
+      if(!owner)return res.status(403).json({success:false,message:"Your VIP Channel administrator account is inactive"});
+    }
     req.vipChannelAccess=payload;
     next();
   }catch{return res.status(401).json({success:false,message:"VIP Channel lock expired. Please unlock again."});}
