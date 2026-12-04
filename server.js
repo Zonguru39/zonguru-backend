@@ -2218,7 +2218,7 @@ app.post("/api/admin/users/:id/balance",auth,admin,async(req,res)=>{
       await user.save({session});
       const actorName=String(req.auth?.username||"Admin").slice(0,80);
       const direction=deltaUSDT>0?"add":"subtract";
-      await Transaction.create([{
+      const ledgerDocs=await Transaction.create([{
         userId:user._id,
         type:deltaUSDT>0?"admin_balance_add":"admin_balance_subtract",
         amount:Number(Math.abs(deltaUSDT).toFixed(2)),
@@ -2239,7 +2239,7 @@ app.post("/api/admin/users/:id/balance",auth,admin,async(req,res)=>{
         reviewedAt:new Date(),
         createdAt:new Date()
       }],{session});
-      result={userId:user._id,previousBalance:current,newBalance:next,amount:deltaUSDT};
+      result={userId:user._id,previousBalance:current,newBalance:next,amount:deltaUSDT,transactionId:String(ledgerDocs[0]._id)};
     });
     const fresh=await User.findById(result.userId);
     res.json({
@@ -2247,6 +2247,7 @@ app.post("/api/admin/users/:id/balance",auth,admin,async(req,res)=>{
       user:publicUser(fresh),
       currency:"USDT",
       amount:result.amount,
+      transactionId:result.transactionId,
       previousBalance:result.previousBalance,
       newBalance:result.newBalance,
       balances:{USDT:result.newBalance}
