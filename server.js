@@ -88,6 +88,9 @@ const UserSchema=new mongoose.Schema({
   ownerAdminId:{type:String,default:null,index:true},
   ownerAdminUsername:{type:String,default:""},
   inviteCodeUsed:{type:String,default:""},
+  vipChannelOwnerAdminId:{type:String,default:null,index:true},
+  vipChannelOwnerAdminUsername:{type:String,default:""},
+  vipChannelInviteCodeUsed:{type:String,default:""},
   recentTaskProductIds:[mongoose.Schema.Types.ObjectId],
   createdAt:{type:Date,default:Date.now}
 });
@@ -103,6 +106,19 @@ const InviteCodeSchema=new mongoose.Schema({
   createdAt:{type:Date,default:Date.now}
 },{collection:"invite_codes",strict:false});
 const InviteCode=mongoose.model("InviteCode",InviteCodeSchema);
+
+// VIP Channel referrals are intentionally stored separately from legacy
+// Zonguru/Second Admin invite codes. This keeps ownership domains isolated.
+const VipChannelInviteCodeSchema=new mongoose.Schema({
+  code:{type:String,required:true,unique:true,index:true,trim:true,uppercase:true},
+  ownerVipAdminId:{type:String,required:true,index:true},
+  ownerVipAdminUsername:{type:String,default:""},
+  active:{type:Boolean,default:true,index:true},
+  useCount:{type:Number,default:0,min:0},
+  createdAt:{type:Date,default:Date.now},
+  revokedAt:{type:Date,default:null}
+},{collection:"vip_channel_invite_codes",strict:false});
+const VipChannelInviteCode=mongoose.model("VipChannelInviteCode",VipChannelInviteCodeSchema);
 
 const ProductSchema=new mongoose.Schema({
   name:String,description:String,category:String,
@@ -342,6 +358,7 @@ app.post("/api/auth/register",async(req,res)=>{
     const phone=String(body.phone||"").trim();
     const password=String(body.password||"");
     const inviteCode=String(body.inviteCode||"").trim().toUpperCase();
+    const isVipChannelRegistration=String(body.channel||"").trim().toLowerCase()==="vip-channel";
 
     if(username.length<3)return res.status(400).json({success:false,message:"Username must be at least 3 characters"});
     if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return res.status(400).json({success:false,message:"Enter a valid email address"});
@@ -352,10 +369,16 @@ app.post("/api/auth/register",async(req,res)=>{
     if(await User.findOne({username}))return res.status(409).json({success:false,message:"Username is already registered"});
     if(await User.findOne({email}))return res.status(409).json({success:false,message:"This email is already registered"});
 
-    // Admin invite codes are reusable until the main admin explicitly revokes them.
-    // Existing one-time codes that were previously consumed (active=false + usedAt)
-    // are also restored to reusable status by this rule.
-    const adminInvite=await InviteCode.findOne({
+    // VIP Channel codes live in their own collection and can never be used
+    // to assign a user to a legacy Second Admin account (or vice versa).
+    const vipInvite=isVipChannelRegistration
+      ? await VipChannelInviteCode.findOne({code:inviteCode,active:true})
+      : null;
+    if(isVipChannelRegistration&&!vipInvite)
+      return res.status(400).json({success:false,message:"Invalid or inactive VIP Channel invite code"});
+
+    // Legacy Zonguru invite handling remains unchanged for normal registrations.
+    const adminInvite=isVipChannelRegistration?null:await InviteCode.findOne({
       code:inviteCode,
       $or:[
         {active:true},
@@ -365,8 +388,13 @@ app.post("/api/auth/register",async(req,res)=>{
     let referrer=null;
     let ownerAdminId=null;
     let ownerAdminUsername="";
+    let vipChannelOwnerAdminId=null;
+    let vipChannelOwnerAdminUsername="";
 
-    if(adminInvite){
+    if(vipInvite){
+      vipChannelOwnerAdminId=String(vipInvite.ownerVipAdminId);
+      vipChannelOwnerAdminUsername=String(vipInvite.ownerVipAdminUsername||"");
+    }else if(adminInvite){
       ownerAdminId=adminInvite.ownerAdminId||null;
       ownerAdminUsername=adminInvite.ownerAdminUsername||"";
     }else{
@@ -386,9 +414,15 @@ app.post("/api/auth/register",async(req,res)=>{
       referredBy:referrer?.referralCode||null,
       ownerAdminId,ownerAdminUsername,
       inviteCodeUsed:inviteCode,
+      vipChannelOwnerAdminId,vipChannelOwnerAdminUsername,
+      vipChannelInviteCodeUsed:vipInvite?inviteCode:"",
       creditPoints:referrer?20:0,
       referralBonus:referrer?20:0
     });
+
+    if(vipInvite){
+      await VipChannelInviteCode.updateOne({_id:vipInvite._id,active:true},{$inc:{useCount:1}});
+    }
 
     if(adminInvite){
       // Track usage without consuming the shared code.
