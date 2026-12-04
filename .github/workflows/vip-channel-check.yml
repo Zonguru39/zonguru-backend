@@ -1,0 +1,16 @@
+name: VIP Channel branch checks
+on:
+  push:
+    branches: [feature/vip-channel-independent-admin]
+  pull_request:
+    branches: [feature/vip-channel-gallery]
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Check backend JavaScript syntax
+        run: node --check server.js
