@@ -91,6 +91,7 @@ const UserSchema=new mongoose.Schema({
   vipChannelOwnerAdminId:{type:String,default:null,index:true},
   vipChannelOwnerAdminUsername:{type:String,default:""},
   vipChannelInviteCodeUsed:{type:String,default:""},
+  vipChannelJoinedAt:{type:Date,default:null,index:true},
   recentTaskProductIds:[mongoose.Schema.Types.ObjectId],
   createdAt:{type:Date,default:Date.now}
 });
@@ -696,7 +697,7 @@ app.post("/api/me/vip-channel/pin/setup",auth,async(req,res)=>{
     const pinHash=hashPassword(pin);
     const saved=await User.updateOne(
       {_id:user._id,$or:[{vipChannelPinHash:{$exists:false}},{vipChannelPinHash:null},{vipChannelPinHash:""}]},
-      {$set:{vipChannelPinHash:pinHash,vipChannelPinFailedAttempts:0,vipChannelPinBlockedUntil:null}}
+      {$set:{vipChannelPinHash:pinHash,vipChannelPinFailedAttempts:0,vipChannelPinBlockedUntil:null,vipChannelJoinedAt:new Date()}}
     );
     if(!saved.modifiedCount)return res.status(409).json({success:false,message:"A VIP Channel lock is already set. Enter your PIN to unlock."});
     res.set("Cache-Control","no-store");
@@ -726,7 +727,7 @@ app.post("/api/me/vip-channel/pin/verify",auth,async(req,res)=>{
       if(concurrentBlock&&concurrentBlock.getTime()>Date.now())return res.status(429).json({success:false,message:"Too many incorrect PIN attempts. Try again later.",retryAfterSeconds:Math.ceil((concurrentBlock.getTime()-Date.now())/1000)});
       return res.status(401).json({success:false,message:"Incorrect PIN. Please try again.",remainingAttempts:Math.max(0,5-failed)});
     }
-    await User.updateOne({_id:user._id},{$set:{vipChannelPinFailedAttempts:0,vipChannelPinBlockedUntil:null}});
+    await User.updateOne({_id:user._id},{$set:{vipChannelPinFailedAttempts:0,vipChannelPinBlockedUntil:null,vipChannelJoinedAt:user.vipChannelJoinedAt||new Date()}});
     res.set("Cache-Control","no-store");
     res.json({success:true,channelToken:issueVipChannelToken(user),expiresIn:1800,message:"VIP Channel unlocked"});
   }catch(e){console.error("VIP Channel PIN verification",e);res.status(500).json({success:false,message:"Unable to verify VIP Channel PIN"});}
