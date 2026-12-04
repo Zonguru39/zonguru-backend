@@ -94,6 +94,7 @@ const UserSchema=new mongoose.Schema({
   vipChannelJoinedAt:{type:Date,default:null,index:true},
   vipChannelSuspended:{type:Boolean,default:false,index:true},
   vipChannelSuspendedAt:{type:Date,default:null},
+   vipChannelProfitRate:{type:Number,default:null,min:0,max:100},
   recentTaskProductIds:[mongoose.Schema.Types.ObjectId],
   createdAt:{type:Date,default:Date.now}
 });
@@ -811,7 +812,7 @@ app.post("/api/me/vip-channel/activations",auth,vipChannelAccess,async(req,res)=
   if(!Number.isFinite(amount)||amount<=0)return res.status(400).json({success:false,message:"Enter a valid activation amount"});
   const amountUSDT=Number(convertCurrencyAmount(amount,currency,"USDT").toFixed(2));
   if(!Number.isFinite(amountUSDT)||amountUSDT<=0)return res.status(400).json({success:false,message:"Invalid converted activation amount"});
-  const activationOwner=await User.findById(req.auth.id).select("vipChannelOwnerAdminId").lean();
+  const activationOwner=await User.findById(req.auth.id).select("vipChannelOwnerAdminId vipChannelProfitRate").lean();
   if(!activationOwner)return res.status(404).json({success:false,message:"User not found"});
   let rate=3;
   let minActivationUSDT=0.01;
@@ -826,7 +827,8 @@ app.post("/api/me/vip-channel/activations",auth,vipChannelAccess,async(req,res)=
     const setting=await PlatformSetting.findOne({key:"vip_channel_activation_profit"}).lean();
     rate=Number(setting?.value?.rate??3);
   }
-  if(![3,6,9,12,25].includes(rate))return res.status(503).json({success:false,message:"Activation profit rate is not configured"});
+  if(activationOwner.vipChannelProfitRate!==null && activationOwner.vipChannelProfitRate!==undefined) rate=Number(activationOwner.vipChannelProfitRate);
+   if(!Number.isFinite(rate)||rate<0||rate>100)return res.status(503).json({success:false,message:"Activation profit rate is not configured"});
   if(amountUSDT<minActivationUSDT||amountUSDT>maxActivationUSDT)
     return res.status(400).json({success:false,message:"Activation amount is outside the allowed range",minActivationUSDT,maxActivationUSDT});
   const profitUSDT=Number((amountUSDT*rate/100).toFixed(2));
