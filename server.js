@@ -438,8 +438,8 @@ app.post("/api/auth/register",async(req,res)=>{
       inviteCodeUsed:inviteCode,
       vipChannelOwnerAdminId,vipChannelOwnerAdminUsername,
       vipChannelInviteCodeUsed:vipInvite?inviteCode:"",
-      creditPoints:referrer?20:0,
-      referralBonus:referrer?20:0
+      creditPoints:0,
+      referralBonus:0
     });
 
     if(vipInvite){
@@ -459,13 +459,21 @@ app.post("/api/auth/register",async(req,res)=>{
     }
 
     if(referrer){
-      referrer.creditPoints=Number(referrer.creditPoints||0)+20;
-      referrer.referralBonus=Number(referrer.referralBonus||0)+20;
+      const inviterWallet=walletMap(referrer);
+      const referralRewardUSDT=5;
+      setWalletBalance(referrer,"USDT",Number((Number(inviterWallet.USDT||0)+referralRewardUSDT).toFixed(2)));
+      syncLegacyBalance(referrer);
+      referrer.referralBonus=Number((Number(referrer.referralBonus||0)+referralRewardUSDT).toFixed(2));
       await referrer.save();
+      await Transaction.create({
+        userId:referrer._id,type:"referral_bonus",amount:referralRewardUSDT,currency:"USDT",
+        convertedAmountUSDT:referralRewardUSDT,status:"approved",reserved:false,
+        note:"Referral reward for inviting "+username,reviewedAt:new Date()
+      });
       await Message.create({
         userId:referrer._id,
         subject:"Referral Bonus",
-        text:"A friend registered with your invite code. 20 bonus points have been added to your account."
+        text:"A friend registered with your invite code. 5.00 USDT has been added to your balance."
       });
     }
 
@@ -1547,11 +1555,13 @@ app.post("/api/withdrawals",auth,async(req,res)=>{
   if(!Number.isFinite(amount)||amount<=0)return res.status(400).json({success:false,message:"Invalid amount"});
   const w=walletMap(user);
   const debitUSDT=Number(convertCurrencyAmount(amount,currency,"USDT").toFixed(2));
-  const availableUSDT=Number(w.USDT||0);
+  const walletUSDT=Number(w.USDT||0);
+  const frozenUSDT=Math.max(0,Number(user.frozenAmount||0));
+  const availableUSDT=Number(Math.max(0,walletUSDT-frozenUSDT).toFixed(2));
   if(!Number.isFinite(debitUSDT)||debitUSDT<=0)return res.status(400).json({success:false,message:"Invalid converted withdrawal amount"});
   if(availableUSDT<debitUSDT)return res.status(400).json({
-    success:false,message:"Insufficient balance",currency,
-    availableBalance:Number(convertCurrencyAmount(availableUSDT,"USDT",currency).toFixed(2)),
+    success:false,message:frozenUSDT>0&&walletUSDT>=debitUSDT?"Some balance is frozen and unavailable for withdrawal":"Insufficient balance",currency,
+    frozenAmount:frozenUSDT,availableBalance:Number(convertCurrencyAmount(availableUSDT,"USDT",currency).toFixed(2)),
     balances:{USDT:availableUSDT},accountCurrency:normCurrency(user.currency||"USDT")
   });
   setWalletBalance(user,"USDT",Number((availableUSDT-debitUSDT).toFixed(2)));
@@ -1828,7 +1838,7 @@ app.get("/api/team",auth,async(req,res)=>{
     referralLink:"",
     referralBonus:Number(user.referralBonus||0),
     referralCount:members.length,
-    bonusPerReferral:20,
+    bonusPerReferral:5,
     members
   });
 });
@@ -1861,8 +1871,9 @@ app.get("/api/auth/validate-invite/:code",async(req,res)=>{
         success:true,valid:true,type:"user",
         code:referrer.referralCode,
         username:referrer.username,
-        bonus:20,
-        message:"Valid invite code. 20 bonus points will be added after registration."
+        bonus:5,
+        bonusCurrency:"USDT",
+        message:"Valid invite code. 5 USDT will be credited to the inviter after registration."
       });
     }
     return res.json({success:true,valid:false,message:"Invalid or inactive invite code"});
