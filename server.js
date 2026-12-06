@@ -947,7 +947,7 @@ app.get("/api/me/vip-channel/content",auth,vipChannelAccess,async(req,res)=>{
     const ownershipFilter=owner
       ? {$or:[{ownerVipAdminId:null},{ownerVipAdminId:{$exists:false}},{ownerVipAdminId:owner}]}
       : {$or:[{ownerVipAdminId:null},{ownerVipAdminId:{$exists:false}}]};
-    const items=await VipChannelMedia.find({active:true,...ownershipFilter,$or:[{type:{$ne:"entry"}},{ownerVipAdminId:{$exists:true,$nin:[null,""]}}]}).sort({type:1,sortOrder:1,createdAt:-1}).lean();
+    const items=await VipChannelMedia.find({active:true,$and:[ownershipFilter,{$or:[{type:{$ne:"entry"}},{ownerVipAdminId:{$exists:true,$nin:[null,""]}}]}]}).sort({type:1,sortOrder:1,createdAt:-1}).lean();
     res.set("Cache-Control","no-store");
     res.json({success:true,items:items.map(cleanVipChannelMedia)});
   }catch(e){console.error("VIP Channel content",e);res.status(500).json({success:false,message:"Unable to load VIP Channel content"});}
