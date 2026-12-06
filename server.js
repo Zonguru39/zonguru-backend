@@ -438,7 +438,7 @@ app.post("/api/auth/register",async(req,res)=>{
       inviteCodeUsed:inviteCode,
       vipChannelOwnerAdminId,vipChannelOwnerAdminUsername,
       vipChannelInviteCodeUsed:vipInvite?inviteCode:"",
-      creditPoints:0,
+      creditPoints:vipInvite?100:0,
       referralBonus:0
     });
 
