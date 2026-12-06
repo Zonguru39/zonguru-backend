@@ -289,7 +289,7 @@ const PlatformSettingSchema=new mongoose.Schema({
 const PlatformSetting=mongoose.model("PlatformSetting",PlatformSettingSchema);
 
 const VipChannelMediaSchema=new mongoose.Schema({
-  type:{type:String,enum:["banner","entry","gallery","video"],required:true,index:true},
+  type:{type:String,enum:["banner","entry","gallery","hot","video"],required:true,index:true},
   title:{type:String,default:"",maxlength:120},
   caption:{type:String,default:"",maxlength:240},
   image:{type:String,default:""},
@@ -947,7 +947,7 @@ app.get("/api/me/vip-channel/content",auth,vipChannelAccess,async(req,res)=>{
     const ownershipFilter=owner
       ? {$or:[{ownerVipAdminId:null},{ownerVipAdminId:{$exists:false}},{ownerVipAdminId:owner}]}
       : {$or:[{ownerVipAdminId:null},{ownerVipAdminId:{$exists:false}}]};
-    const items=await VipChannelMedia.find({active:true,...ownershipFilter}).sort({type:1,sortOrder:1,createdAt:-1}).lean();
+    const items=await VipChannelMedia.find({active:true,...ownershipFilter,$or:[{type:{$ne:"entry"}},{ownerVipAdminId:{$exists:true,$nin:[null,""]}}]}).sort({type:1,sortOrder:1,createdAt:-1}).lean();
     res.set("Cache-Control","no-store");
     res.json({success:true,items:items.map(cleanVipChannelMedia)});
   }catch(e){console.error("VIP Channel content",e);res.status(500).json({success:false,message:"Unable to load VIP Channel content"});}
