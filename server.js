@@ -371,6 +371,31 @@ app.put("/api/internal/deposit-addresses",async(req,res)=>{
   }
 });
 
+
+const VIP_DEPOSIT_ADDRESS_DEFAULTS={"USDT-TRC20":"","USDT-ERC20":"","ETH-ERC20":"","BTC-BTC":""};
+app.get("/api/public/vip-channel/deposit-addresses",async(req,res)=>{
+  try{
+    const setting=await PlatformSetting.findOne({key:"vip_channel_deposit_addresses"}).lean();
+    res.set("Cache-Control","no-store");
+    res.json({success:true,addresses:{...VIP_DEPOSIT_ADDRESS_DEFAULTS,...(setting?.value||{})}});
+  }catch(e){res.status(500).json({success:false,message:"Failed to load VIP Channel deposit addresses"});}
+});
+app.put("/api/internal/vip-channel/deposit-addresses",async(req,res)=>{
+  try{
+    const key=String(req.headers["x-deposit-settings-key"]||"");
+    if(!process.env.DEPOSIT_SETTINGS_KEY||key!==process.env.DEPOSIT_SETTINGS_KEY)
+      return res.status(401).json({success:false,message:"Unauthorized"});
+    const body=req.body||{},addresses={};
+    for(const k of Object.keys(VIP_DEPOSIT_ADDRESS_DEFAULTS)){
+      addresses[k]=String(body[k]??"").trim();
+      if(!addresses[k])return res.status(400).json({success:false,message:"All VIP Channel deposit addresses are required."});
+      if(addresses[k].length>180)return res.status(400).json({success:false,message:"Deposit address is too long."});
+    }
+    const setting=await PlatformSetting.findOneAndUpdate({key:"vip_channel_deposit_addresses"},{$set:{value:addresses,updatedAt:new Date()}},{upsert:true,new:true,setDefaultsOnInsert:true});
+    res.set("Cache-Control","no-store");res.json({success:true,addresses:setting.value});
+  }catch(e){console.error("VIP deposit address update:",e.message);res.status(500).json({success:false,message:"Failed to save VIP Channel deposit addresses"});}
+});
+
 /* Registration: NO email verification and NO Resend */
 app.post("/api/auth/register",async(req,res)=>{
   try{
