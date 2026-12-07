@@ -409,7 +409,7 @@ function authorizeVipChannelMediaBridge(req,res){
 }
 function normalizeVipChannelVideoUrl(value){
   let videoUrl=String(value||"").trim();
-  const iframeSrc=videoUrl.match(/<iframe\\b[^>]*\\bsrc\\s*=\\s*["']([^"']+)["']/i);
+  const iframeSrc=videoUrl.match(/<iframe\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/i);
   if(iframeSrc)videoUrl=iframeSrc[1].trim();
   if(!videoUrl)return "";
   let parsed;
@@ -437,7 +437,7 @@ app.post("/api/internal/vip-channel/media",async(req,res)=>{
     if(!["banner","entry","gallery","hot","video"].includes(type))return res.status(400).json({success:false,message:"Choose a valid content type"});
     if(!title||title.length>120||caption.length>240)return res.status(400).json({success:false,message:"Enter a title and keep the caption within 240 characters"});
     if(type==="video"&&videoUrl===null)return res.status(400).json({success:false,message:"Enter a public HTTPS video URL or iframe embed code"});
-    if(!/^data:image\\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(image)||image.length>12*1024*1024)return res.status(400).json({success:false,message:"Upload a valid cover image no larger than 9 MB"});
+    if(!/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(image)||image.length>12*1024*1024)return res.status(400).json({success:false,message:"Upload a valid cover image no larger than 9 MB"});
     if(!Number.isInteger(sortOrder)||sortOrder<0||sortOrder>9999)return res.status(400).json({success:false,message:"Sort order must be from 0 to 9999"});
     const item=await VipChannelMedia.create({type,title,caption,image,videoUrl:type==="video"?videoUrl:"",sortOrder,active:req.body?.active!==false,ownerVipAdminId:null,ownerVipAdminUsername:"Main Admin",updatedAt:new Date()});
     res.status(201).json({success:true,item:cleanVipChannelMedia(item.toObject())});
@@ -453,7 +453,7 @@ app.put("/api/internal/vip-channel/media/:id",async(req,res)=>{
     if(req.body?.type!==undefined){const type=String(req.body.type);if(!["banner","entry","gallery","hot","video"].includes(type))return res.status(400).json({success:false,message:"Choose a valid content type"});update.type=type;}
     if(req.body?.title!==undefined){update.title=String(req.body.title||"").trim();if(!update.title||update.title.length>120)return res.status(400).json({success:false,message:"Enter a title up to 120 characters"});}
     if(req.body?.caption!==undefined){update.caption=String(req.body.caption||"").trim();if(update.caption.length>240)return res.status(400).json({success:false,message:"Caption must be within 240 characters"});}
-    if(req.body?.image!==undefined){const image=String(req.body.image||"").trim();if(!/^data:image\\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(image)||image.length>12*1024*1024)return res.status(400).json({success:false,message:"Upload a valid cover image no larger than 9 MB"});update.image=image;}
+    if(req.body?.image!==undefined){const image=String(req.body.image||"").trim();if(!/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(image)||image.length>12*1024*1024)return res.status(400).json({success:false,message:"Upload a valid cover image no larger than 9 MB"});update.image=image;}
     if(req.body?.videoUrl!==undefined||update.type==="video"){
       const value=req.body?.videoUrl!==undefined?req.body.videoUrl:(existing.videoUrl||"");
       const videoUrl=normalizeVipChannelVideoUrl(value);
