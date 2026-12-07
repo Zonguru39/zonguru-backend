@@ -944,10 +944,17 @@ app.get("/api/me/vip-channel/content",auth,vipChannelAccess,async(req,res)=>{
     const user=await User.findById(req.auth.id).select("vipChannelOwnerAdminId").lean();
     if(!user)return res.status(404).json({success:false,message:"User not found"});
     const owner=String(user.vipChannelOwnerAdminId||"");
-    const ownershipFilter=owner
-      ? {$or:[{ownerVipAdminId:null},{ownerVipAdminId:{$exists:false}},{ownerVipAdminId:owner}]}
-      : {$or:[{ownerVipAdminId:null},{ownerVipAdminId:{$exists:false}}]};
-    const items=await VipChannelMedia.find({active:true,$and:[ownershipFilter,{$or:[{type:{$ne:"entry"}},{ownerVipAdminId:{$exists:true,$nin:[null,""]}}]}]}).sort({type:1,sortOrder:1,createdAt:-1}).lean();
+    // VIP Channel media is shared across all VIP users. Admin ownership scopes
+    // customer lists, not the shared gallery/banner/video feed. Keep entry
+    // shortcuts scoped to the user's own VIP Admin to avoid leaking admin-only
+    // entry destinations, while exposing all active public media to every user.
+    const items=await VipChannelMedia.find({
+      active:true,
+      $or:[
+        {type:{$ne:"entry"}},
+        ...(owner?[{type:"entry",ownerVipAdminId:owner}]:[])
+      ]
+    }).sort({type:1,sortOrder:1,createdAt:-1}).lean();
     res.set("Cache-Control","no-store");
     res.json({success:true,items:items.map(cleanVipChannelMedia)});
   }catch(e){console.error("VIP Channel content",e);res.status(500).json({success:false,message:"Unable to load VIP Channel content"});}
