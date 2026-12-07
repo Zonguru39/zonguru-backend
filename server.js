@@ -298,6 +298,7 @@ const VipChannelMediaSchema=new mongoose.Schema({
   active:{type:Boolean,default:true,index:true},
   ownerVipAdminId:{type:String,default:null,index:true},
   ownerVipAdminUsername:{type:String,default:""},
+  legacyAdminMediaId:{type:String,default:"",index:true},
   createdAt:{type:Date,default:Date.now},
   updatedAt:{type:Date,default:Date.now}
 },{collection:"vip_channel_media"});
@@ -439,7 +440,18 @@ app.post("/api/internal/vip-channel/media",async(req,res)=>{
     if(type==="video"&&videoUrl===null)return res.status(400).json({success:false,message:"Enter a public HTTPS video URL or iframe embed code"});
     if(!/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(image)||image.length>12*1024*1024)return res.status(400).json({success:false,message:"Upload a valid cover image no larger than 9 MB"});
     if(!Number.isInteger(sortOrder)||sortOrder<0||sortOrder>9999)return res.status(400).json({success:false,message:"Sort order must be from 0 to 9999"});
-    const item=await VipChannelMedia.create({type,title,caption,image,videoUrl:type==="video"?videoUrl:"",sortOrder,active:req.body?.active!==false,ownerVipAdminId:null,ownerVipAdminUsername:"Main Admin",updatedAt:new Date()});
+    const mediaData={type,title,caption,image,videoUrl:type==="video"?videoUrl:"",sortOrder,active:req.body?.active!==false,ownerVipAdminId:null,ownerVipAdminUsername:"Main Admin",updatedAt:new Date()};
+    const legacyAdminMediaId=String(req.body?.legacyAdminMediaId||"").trim().slice(0,100);
+    let item;
+    if(legacyAdminMediaId){
+      let existing=await VipChannelMedia.findOne({legacyAdminMediaId}).lean();
+      if(!existing)existing=await VipChannelMedia.findOne({legacyAdminMediaId:{$in:[null,""]},type,title,image,ownerVipAdminId:null}).lean();
+      item=existing
+        ? await VipChannelMedia.findByIdAndUpdate(existing._id,{$set:{...mediaData,legacyAdminMediaId}},{new:true,runValidators:true})
+        : await VipChannelMedia.create({...mediaData,legacyAdminMediaId});
+    }else{
+      item=await VipChannelMedia.create(mediaData);
+    }
     res.status(201).json({success:true,item:cleanVipChannelMedia(item.toObject())});
   }catch(e){console.error("Internal VIP Channel media create:",e.message);res.status(500).json({success:false,message:"Unable to save Sweet VIP Channel content"});}
 });
