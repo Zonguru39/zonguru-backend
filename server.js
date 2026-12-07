@@ -57,6 +57,7 @@ const UserSchema=new mongoose.Schema({
   username:{type:String,required:true,unique:true,trim:true},
   email:{type:String,required:true,unique:true,lowercase:true,trim:true},
   phone:{type:String,required:true,trim:true},
+  dateOfBirth:{type:Date,default:null},
   emailVerified:{type:Boolean,default:true},
   passwordHash:{type:String,required:true},
   withdrawalPasswordHash:{type:String,default:""},
@@ -501,15 +502,30 @@ app.post("/api/auth/register",async(req,res)=>{
     const password=String(body.password||"");
     const inviteCode=String(body.inviteCode||"").trim().toUpperCase();
     const isVipChannelRegistration=String(body.channel||"").trim().toLowerCase()==="vip-channel";
+    const dobInput=String(body.dateOfBirth||"").trim();
+    let dateOfBirth=null;
 
     if(username.length<3)return res.status(400).json({success:false,message:"Username must be at least 3 characters"});
     if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return res.status(400).json({success:false,message:"Enter a valid email address"});
     if(phone.replace(/\D/g,"").length<6)return res.status(400).json({success:false,message:"Enter a valid phone number"});
+    if(isVipChannelRegistration){
+      if(!/^\+[1-9]\d{6,14}$/.test(phone))return res.status(400).json({success:false,message:"Choose a country code and enter a valid phone number"});
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(dobInput))return res.status(400).json({success:false,message:"Enter your full date of birth"});
+      dateOfBirth=new Date(dobInput+"T00:00:00.000Z");
+      if(!Number.isFinite(dateOfBirth.getTime())||dateOfBirth.toISOString().slice(0,10)!==dobInput)return res.status(400).json({success:false,message:"Enter a valid date of birth"});
+      const now=new Date();
+      let age=now.getUTCFullYear()-dateOfBirth.getUTCFullYear();
+      const birthdayNotReached=now.getUTCMonth()<dateOfBirth.getUTCMonth()||(now.getUTCMonth()===dateOfBirth.getUTCMonth()&&now.getUTCDate()<dateOfBirth.getUTCDate());
+      if(birthdayNotReached)age--;
+      if(age<18)return res.status(403).json({success:false,message:"You must be at least 18 years old to register"});
+      if(dateOfBirth.getTime()>Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),now.getUTCDate()))return res.status(400).json({success:false,message:"Date of birth cannot be in the future"});
+    }
     if(password.length<6)return res.status(400).json({success:false,message:"Password must be at least 6 characters"});
     if(!inviteCode)return res.status(400).json({success:false,message:"Invite code is required to register"});
 
     if(await User.findOne({username}))return res.status(409).json({success:false,message:"Username is already registered"});
     if(await User.findOne({email}))return res.status(409).json({success:false,message:"This email is already registered"});
+    if(isVipChannelRegistration&&await User.findOne({phone}))return res.status(409).json({success:false,message:"This phone number is already registered"});
 
     // VIP Channel codes live in their own collection and can never be used
     // to assign a user to a legacy Second Admin account (or vice versa).
@@ -551,7 +567,7 @@ app.post("/api/auth/register",async(req,res)=>{
     while(await User.findOne({referralCode}));
 
     const user=await User.create({
-      username,email,phone,emailVerified:true,passwordHash:hashPassword(password),
+      username,email,phone,dateOfBirth,emailVerified:true,passwordHash:hashPassword(password),
       referralCode,
       referredBy:referrer?.referralCode||null,
       ownerAdminId,ownerAdminUsername,
