@@ -833,6 +833,25 @@ function vipChannelUserOnly(req,res){
   if(req.auth?.role!=="user"){res.status(403).json({success:false,message:"Platform user account required"});return false;}
   return true;
 }
+
+// Shared Main Admin media is visible to every signed-in, non-suspended platform
+// user. Do not block the public shared gallery because a user's assigned VIP
+// Admin was later deactivated; admin ownership controls admin tools, not feed visibility.
+async function vipChannelMediaAccess(req,res,next){
+  try{
+    if(!req.auth?.id||req.auth.role!=="user")
+      return res.status(403).json({success:false,message:"Platform user account required"});
+    const user=await User.findById(req.auth.id).select("vipChannelSuspended").lean();
+    if(!user)return res.status(404).json({success:false,message:"User not found"});
+    if(user.vipChannelSuspended)
+      return res.status(403).json({success:false,message:"VIP Channel access has been suspended by your administrator"});
+    req.vipChannelAccess={id:String(req.auth.id),scope:"vip-channel",method:"shared-media"};
+    next();
+  }catch(error){
+    console.error("VIP Channel shared media access check",error);
+    res.status(500).json({success:false,message:"Unable to verify VIP Channel media access"});
+  }
+}
 function issueVipChannelToken(user){
   return jwt.sign({id:String(user._id),scope:"vip-channel"},JWT_SECRET,{expiresIn:"30m"});
 }
@@ -1052,7 +1071,7 @@ app.delete("/api/admin/vip-channel/items/:id",auth,admin,async(req,res)=>{
  }catch(e){console.error("Delete VIP Channel media",e);res.status(500).json({success:false,message:"Unable to delete VIP Channel image"});}
 });
 
-app.get("/api/me/vip-channel/content",auth,vipChannelAccess,async(req,res)=>{
+app.get("/api/me/vip-channel/content",auth,vipChannelMediaAccess,async(req,res)=>{
   if(!vipChannelUserOnly(req,res))return;
   try{
     const user=await User.findById(req.auth.id).select("vipChannelOwnerAdminId").lean();
