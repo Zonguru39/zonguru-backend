@@ -1102,7 +1102,10 @@ app.get("/api/me/vip-channel/media/:id/image",auth,vipChannelMediaAccess,async(r
      if(!mongoose.isValidObjectId(req.params.id))return res.status(400).json({success:false,message:"Invalid media ID"});
      const item=await VipChannelMedia.findOne({_id:req.params.id,active:{$ne:false}}).select("image type ownerVipAdminId").lean();
      if(!item)return res.status(404).json({success:false,message:"VIP Channel image not found"});
-     if(item.type==="entry"&&item.ownerVipAdminId&&String(item.ownerVipAdminId)!==String(req.auth.id)){
+     if(item.type==="entry"&&item.ownerVipAdminId){
+       // ownerVipAdminId references the assigned VIP Admin, not the platform user.
+       // Compare it with the user's assigned admin so valid entry covers are not
+       // incorrectly hidden from customer accounts.
        const user=await User.findById(req.auth.id).select("vipChannelOwnerAdminId").lean();
        if(!user||String(user.vipChannelOwnerAdminId||"")!==String(item.ownerVipAdminId))
          return res.status(404).json({success:false,message:"VIP Channel image not found"});
