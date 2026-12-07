@@ -814,9 +814,7 @@ async function userProfitPeriods(userId,now=new Date()){
 
 async function vipChannelAccess(req,res,next){
   try{
-    const accessToken=String(req.headers["x-vip-channel-token"]||"");
-    const payload=jwt.verify(accessToken,JWT_SECRET);
-    if(payload.scope!=="vip-channel"||String(payload.id)!==String(req.auth?.id))throw new Error("Invalid VIP Channel access");
+    if(!req.auth?.id||req.auth.role!=="user")return res.status(403).json({success:false,message:"Platform user account required"});
     const user=await User.findById(req.auth.id).select("vipChannelSuspended vipChannelOwnerAdminId").lean();
     if(!user)return res.status(404).json({success:false,message:"User not found"});
     if(user.vipChannelSuspended)return res.status(403).json({success:false,message:"VIP Channel access has been suspended by your administrator"});
@@ -824,9 +822,12 @@ async function vipChannelAccess(req,res,next){
       const owner=await VipChannelAdmin.findOne({_id:user.vipChannelOwnerAdminId,active:true}).select("_id").lean();
       if(!owner)return res.status(403).json({success:false,message:"Your VIP Channel administrator account is inactive"});
     }
-    req.vipChannelAccess=payload;
+    req.vipChannelAccess={id:String(req.auth.id),scope:"vip-channel",method:"platform-auth"};
     next();
-  }catch{return res.status(401).json({success:false,message:"VIP Channel lock expired. Please unlock again."});}
+  }catch(error){
+    console.error("VIP Channel access check",error);
+    res.status(500).json({success:false,message:"Unable to verify VIP Channel access"});
+  }
 }
 function vipChannelUserOnly(req,res){
   if(req.auth?.role!=="user"){res.status(403).json({success:false,message:"Platform user account required"});return false;}
