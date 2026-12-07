@@ -1092,10 +1092,32 @@ app.get("/api/me/vip-channel/content",auth,vipChannelMediaAccess,async(req,res)=
       ]
     }).sort({type:1,sortOrder:1,createdAt:-1}).lean();
     res.set("Cache-Control","no-store");
-    res.json({success:true,items:items.map(cleanVipChannelMedia)});
+    // Return lightweight metadata only; deliver Base64 covers on demand for faster mobile startup.
+     res.json({success:true,items:items.map(item=>({...cleanVipChannelMedia(item),image:"",imageAvailable:Boolean(item.image)}))});
   }catch(e){console.error("VIP Channel content",e);res.status(500).json({success:false,message:"Unable to load VIP Channel content"});}
 });
 
+app.get("/api/me/vip-channel/media/:id/image",auth,vipChannelMediaAccess,async(req,res)=>{
+   try{
+     if(!mongoose.isValidObjectId(req.params.id))return res.status(400).json({success:false,message:"Invalid media ID"});
+     const item=await VipChannelMedia.findOne({_id:req.params.id,active:{$ne:false}}).select("image type ownerVipAdminId").lean();
+     if(!item)return res.status(404).json({success:false,message:"VIP Channel image not found"});
+     if(item.type==="entry"&&item.ownerVipAdminId&&String(item.ownerVipAdminId)!==String(req.auth.id)){
+       const user=await User.findById(req.auth.id).select("vipChannelOwnerAdminId").lean();
+       if(!user||String(user.vipChannelOwnerAdminId||"")!==String(item.ownerVipAdminId))
+         return res.status(404).json({success:false,message:"VIP Channel image not found"});
+     }
+     const raw=String(item.image||"");
+     const match=raw.match(/^data:(image\\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i);
+     if(!match)return res.status(404).json({success:false,message:"VIP Channel image is unavailable"});
+     const buffer=Buffer.from(match[2],"base64");
+     res.set("Content-Type",match[1].toLowerCase());
+     res.set("Content-Length",String(buffer.length));
+     res.set("Cache-Control","private, max-age=300");
+     res.send(buffer);
+   }catch(e){console.error("VIP Channel image delivery",e);res.status(500).json({success:false,message:"Unable to load VIP Channel image"});}
+ });
+ 
 app.get("/api/me/announcements",auth,async(req,res)=>{
   try{
     const rows=await Announcement.find({
