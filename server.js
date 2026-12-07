@@ -396,6 +396,89 @@ app.put("/api/internal/vip-channel/deposit-addresses",async(req,res)=>{
   }catch(e){console.error("VIP deposit address update:",e.message);res.status(500).json({success:false,message:"Failed to save VIP Channel deposit addresses"});}
 });
 
+// Shared Sweet VIP Channel media bridge. The admin API calls these routes with
+// the existing server-to-server bridge secret so both admin and users use this
+// backend's single vip_channel_media collection.
+function authorizeVipChannelMediaBridge(req,res){
+  const key=String(req.headers["x-deposit-settings-key"]||"");
+  if(!process.env.DEPOSIT_SETTINGS_KEY||key!==process.env.DEPOSIT_SETTINGS_KEY){
+    res.status(401).json({success:false,message:"Unauthorized"});
+    return false;
+  }
+  return true;
+}
+function normalizeVipChannelVideoUrl(value){
+  let videoUrl=String(value||"").trim();
+  const iframeSrc=videoUrl.match(/<iframe\\b[^>]*\\bsrc\\s*=\\s*["']([^"']+)["']/i);
+  if(iframeSrc)videoUrl=iframeSrc[1].trim();
+  if(!videoUrl)return "";
+  let parsed;
+  try{parsed=new URL(videoUrl)}catch{return null}
+  if(parsed.protocol!=="https:"||!parsed.hostname||parsed.username||parsed.password||parsed.href.length>2048)return null;
+  return parsed.href;
+}
+app.get("/api/internal/vip-channel/media",async(req,res)=>{
+  if(!authorizeVipChannelMediaBridge(req,res))return;
+  try{
+    const items=await VipChannelMedia.find({}).sort({type:1,sortOrder:1,createdAt:-1}).lean();
+    res.set("Cache-Control","no-store");
+    res.json({success:true,items:items.map(cleanVipChannelMedia)});
+  }catch(e){console.error("Internal VIP Channel media list:",e.message);res.status(500).json({success:false,message:"Unable to load Sweet VIP Channel content"});}
+});
+app.post("/api/internal/vip-channel/media",async(req,res)=>{
+  if(!authorizeVipChannelMediaBridge(req,res))return;
+  try{
+    const type=String(req.body?.type||"");
+    const title=String(req.body?.title||"").trim();
+    const caption=String(req.body?.caption||"").trim();
+    const image=String(req.body?.image||"").trim();
+    const sortOrder=Number(req.body?.sortOrder||0);
+    const videoUrl=type==="video"?normalizeVipChannelVideoUrl(req.body?.videoUrl):"";
+    if(!["banner","entry","gallery","hot","video"].includes(type))return res.status(400).json({success:false,message:"Choose a valid content type"});
+    if(!title||title.length>120||caption.length>240)return res.status(400).json({success:false,message:"Enter a title and keep the caption within 240 characters"});
+    if(type==="video"&&videoUrl===null)return res.status(400).json({success:false,message:"Enter a public HTTPS video URL or iframe embed code"});
+    if(!/^data:image\\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(image)||image.length>12*1024*1024)return res.status(400).json({success:false,message:"Upload a valid cover image no larger than 9 MB"});
+    if(!Number.isInteger(sortOrder)||sortOrder<0||sortOrder>9999)return res.status(400).json({success:false,message:"Sort order must be from 0 to 9999"});
+    const item=await VipChannelMedia.create({type,title,caption,image,videoUrl:type==="video"?videoUrl:"",sortOrder,active:req.body?.active!==false,ownerVipAdminId:null,ownerVipAdminUsername:"Main Admin",updatedAt:new Date()});
+    res.status(201).json({success:true,item:cleanVipChannelMedia(item.toObject())});
+  }catch(e){console.error("Internal VIP Channel media create:",e.message);res.status(500).json({success:false,message:"Unable to save Sweet VIP Channel content"});}
+});
+app.put("/api/internal/vip-channel/media/:id",async(req,res)=>{
+  if(!authorizeVipChannelMediaBridge(req,res))return;
+  try{
+    if(!mongoose.isValidObjectId(req.params.id))return res.status(400).json({success:false,message:"Invalid content id"});
+    const existing=await VipChannelMedia.findById(req.params.id).lean();
+    if(!existing)return res.status(404).json({success:false,message:"VIP Channel content not found"});
+    const update={};
+    if(req.body?.type!==undefined){const type=String(req.body.type);if(!["banner","entry","gallery","hot","video"].includes(type))return res.status(400).json({success:false,message:"Choose a valid content type"});update.type=type;}
+    if(req.body?.title!==undefined){update.title=String(req.body.title||"").trim();if(!update.title||update.title.length>120)return res.status(400).json({success:false,message:"Enter a title up to 120 characters"});}
+    if(req.body?.caption!==undefined){update.caption=String(req.body.caption||"").trim();if(update.caption.length>240)return res.status(400).json({success:false,message:"Caption must be within 240 characters"});}
+    if(req.body?.image!==undefined){const image=String(req.body.image||"").trim();if(!/^data:image\\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(image)||image.length>12*1024*1024)return res.status(400).json({success:false,message:"Upload a valid cover image no larger than 9 MB"});update.image=image;}
+    if(req.body?.videoUrl!==undefined||update.type==="video"){
+      const value=req.body?.videoUrl!==undefined?req.body.videoUrl:(existing.videoUrl||"");
+      const videoUrl=normalizeVipChannelVideoUrl(value);
+      if((update.type||existing.type)==="video"&&videoUrl===null)return res.status(400).json({success:false,message:"Enter a valid public HTTPS video URL"});
+      update.videoUrl=(update.type||existing.type)==="video"?(videoUrl||""):"";
+    }
+    if(req.body?.sortOrder!==undefined){const sortOrder=Number(req.body.sortOrder);if(!Number.isInteger(sortOrder)||sortOrder<0||sortOrder>9999)return res.status(400).json({success:false,message:"Sort order must be from 0 to 9999"});update.sortOrder=sortOrder;}
+    if(req.body?.active!==undefined)update.active=req.body.active===true||String(req.body.active).toLowerCase()==="true";
+    update.updatedAt=new Date();
+    const item=await VipChannelMedia.findByIdAndUpdate(req.params.id,{$set:update},{new:true,runValidators:true});
+    res.set("Cache-Control","no-store");
+    res.json({success:true,item:cleanVipChannelMedia(item.toObject())});
+  }catch(e){console.error("Internal VIP Channel media update:",e.message);res.status(500).json({success:false,message:"Unable to update Sweet VIP Channel content"});}
+});
+app.delete("/api/internal/vip-channel/media/:id",async(req,res)=>{
+  if(!authorizeVipChannelMediaBridge(req,res))return;
+  try{
+    if(!mongoose.isValidObjectId(req.params.id))return res.status(400).json({success:false,message:"Invalid content id"});
+    const item=await VipChannelMedia.findByIdAndDelete(req.params.id);
+    if(!item)return res.status(404).json({success:false,message:"VIP Channel content not found"});
+    res.json({success:true,deleted:true});
+  }catch(e){console.error("Internal VIP Channel media delete:",e.message);res.status(500).json({success:false,message:"Unable to delete Sweet VIP Channel content"});}
+});
+
+
 /* Registration: NO email verification and NO Resend */
 app.post("/api/auth/register",async(req,res)=>{
   try{
