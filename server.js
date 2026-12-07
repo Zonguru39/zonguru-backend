@@ -1061,8 +1061,10 @@ app.get("/api/me/vip-channel/content",auth,vipChannelAccess,async(req,res)=>{
     // customer lists, not the shared gallery/banner/video feed. Keep entry
     // shortcuts scoped to the user's own VIP Admin to avoid leaking admin-only
     // entry destinations, while exposing all active public media to every user.
+    // Keep legacy media visible when older documents have no active flag.
+    // Only an explicit active:false should hide content from VIP users.
     const items=await VipChannelMedia.find({
-      active:true,
+      active:{$ne:false},
       $or:[
         {type:{$ne:"entry"}},
         {type:"entry",ownerVipAdminId:null},
