@@ -691,14 +691,14 @@ app.post("/api/auth/login",async(req,res)=>{
       if(digits.length<6)
         return res.status(400).json({success:false,message:"Enter a valid phone number"});
       const phonePattern=new RegExp("^\\+?[\\s().-]*"+digits.split("").join("[\\s().-]*")+"$");
-      const phoneMatches=await User.find({phone:phonePattern}).limit(2).maxTimeMS(10000);
+      const phoneMatches=await User.find({phone:phonePattern}).limit(2).maxTimeMS(10000).lean();
       if(phoneMatches.length>1)
         return res.status(409).json({success:false,message:"This phone number is linked to more than one account. Please use email or username."});
       user=phoneMatches[0]||null;
     }else{
       user=await User.findOne({
         $or:[{username},{email:emailOf(username)}]
-      }).maxTimeMS(10000);
+      }).maxTimeMS(10000).lean();
     }
 
     console.log("[vip-login] identity lookup finished", { found:!!user, elapsedMs:Date.now()-loginStartedAt });
@@ -713,7 +713,7 @@ app.post("/api/auth/login",async(req,res)=>{
       // authentication critical path. Never hold a valid login response open
       // while this supplementary MongoDB write completes.
       user.emailVerified=true;
-      void user.save().catch(saveError=>{
+      void User.updateOne({_id:user._id},{$set:{emailVerified:true}}).catch(saveError=>{
         console.error("[vip-login] email verification background update failed", {
           message:saveError?.message, code:saveError?.code
         });
@@ -723,13 +723,18 @@ app.post("/api/auth/login",async(req,res)=>{
     // Keep the authentication response completely independent from optional
     // audit/notification database writes. Build a plain JSON payload and send
     // it immediately after password verification.
+    console.log("[vip-login] token signing started", { elapsedMs:Date.now()-loginStartedAt });
     const token=signUser(user);
+    console.log("[vip-login] token signing finished", { elapsedMs:Date.now()-loginStartedAt });
     const responseUser=publicUser(user);
+    console.log("[vip-login] public user projection finished", { elapsedMs:Date.now()-loginStartedAt });
     const payload={success:true,token,user:responseUser};
+    const responseBody=JSON.stringify(payload);
+    console.log("[vip-login] response serialization finished", { elapsedMs:Date.now()-loginStartedAt, bytes:Buffer.byteLength(responseBody) });
     console.log("[vip-login] response prepared", { elapsedMs:Date.now()-loginStartedAt });
     res.on("finish",()=>console.log("[vip-login] http response finished", { status:res.statusCode, elapsedMs:Date.now()-loginStartedAt }));
     res.on("close",()=>{ if(!res.writableEnded) console.error("[vip-login] http response closed before completion", { elapsedMs:Date.now()-loginStartedAt }); });
-    res.status(200).set("Cache-Control","no-store").type("application/json").end(JSON.stringify(payload));
+    res.status(200).set("Cache-Control","no-store").type("application/json").end(responseBody);
     console.log("[vip-login] response end called", { elapsedMs:Date.now()-loginStartedAt });
 
     // Supplementary records run only after the response has been handed off.
