@@ -323,6 +323,11 @@ const VipChannelMedia=mongoose.model("VipChannelMedia",VipChannelMediaSchema);
 function cleanVipChannelMedia(item){
   return {id:String(item._id),type:item.type,title:item.title||"",caption:item.caption||"",image:item.image||"",videoUrl:item.videoUrl||"",sortOrder:Number(item.sortOrder||0),active:item.active!==false,createdAt:item.createdAt||null,updatedAt:item.updatedAt||null};
 }
+function cleanVipChannelMediaMetadata(item){
+  const media=cleanVipChannelMedia(item);
+  delete media.image; // Send image bytes only through the dedicated lazy image endpoint.
+  return media;
+}
 
 
 
@@ -1127,8 +1132,8 @@ app.get("/api/me/vip-channel/content",auth,vipChannelMediaAccess,async(req,res)=
       ]
     }).sort({type:1,sortOrder:1,createdAt:-1}).lean();
     res.set("Cache-Control","no-store");
-    // Return lightweight metadata only; deliver Base64 covers on demand for faster mobile startup.
-     res.json({success:true,items:items.map(item=>cleanVipChannelMedia(item))});
+    // Return metadata only; large Base64 covers are fetched on demand by the image endpoint.
+     res.json({success:true,items:items.map(cleanVipChannelMediaMetadata)});
   }catch(e){console.error("VIP Channel content",e);res.status(500).json({success:false,message:"Unable to load VIP Channel content"});}
 });
 
