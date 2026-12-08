@@ -31,6 +31,22 @@ function verifyPassword(p,stored){
     return crypto.timingSafeEqual(Buffer.from(test,"hex"),Buffer.from(hash,"hex"));
   }catch{return false;}
 }
+// Login uses asynchronous scrypt so password verification does not block
+// the single Node.js event loop on the small VIP Channel instance.
+function verifyPasswordAsync(p,stored){
+  return new Promise(resolve=>{
+    try{
+      const [salt,hash]=String(stored||"").split(":");
+      if(!salt||!hash)return resolve(false);
+      crypto.scrypt(p,salt,64,{maxmem:64*1024*1024},(error,key)=>{
+        if(error)return resolve(false);
+        const expected=Buffer.from(hash,"hex");
+        if(expected.length!==key.length)return resolve(false);
+        resolve(crypto.timingSafeEqual(key,expected));
+      });
+    }catch{return resolve(false);}
+  });
+}
 function emailOf(v){return String(v||"").trim().toLowerCase();}
 function signUser(user){
   return jwt.sign({id:user._id.toString(),username:user.username,role:user.role},JWT_SECRET,{expiresIn:"30d"});
@@ -667,17 +683,17 @@ app.post("/api/auth/login",async(req,res)=>{
       if(digits.length<6)
         return res.status(400).json({success:false,message:"Enter a valid phone number"});
       const phonePattern=new RegExp("^\\+?[\\s().-]*"+digits.split("").join("[\\s().-]*")+"$");
-      const phoneMatches=await User.find({phone:phonePattern}).limit(2);
+      const phoneMatches=await User.find({phone:phonePattern}).limit(2).maxTimeMS(10000);
       if(phoneMatches.length>1)
         return res.status(409).json({success:false,message:"This phone number is linked to more than one account. Please use email or username."});
       user=phoneMatches[0]||null;
     }else{
       user=await User.findOne({
         $or:[{username},{email:emailOf(username)}]
-      });
+      }).maxTimeMS(10000);
     }
 
-    if(!user||!verifyPassword(password,user.passwordHash))
+    if(!user||!(await verifyPasswordAsync(password,user.passwordHash)))
       return res.status(401).json({success:false,message:"Invalid login details or password"});
 
     if(!user.emailVerified){
@@ -697,7 +713,8 @@ app.post("/api/auth/login",async(req,res)=>{
     res.json({success:true,token:signUser(user),user:publicUser(user)});
   }catch(e){
     console.error("login",e);
-    res.status(500).json({success:false,message:"Login failed"});
+    const timedOut=e?.code===50||/timed out|timeout|buffering timed out/i.test(String(e?.message||""));
+    res.status(timedOut?503:500).json({success:false,message:timedOut?"Login service is busy. Please try again.":"Login failed"});
   }
 });
 
