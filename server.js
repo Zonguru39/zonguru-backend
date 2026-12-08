@@ -1130,9 +1130,9 @@ app.get("/api/me/vip-channel/content",auth,vipChannelMediaAccess,async(req,res)=
         {type:"entry",ownerVipAdminId:null},
         ...(owner?[{type:"entry",ownerVipAdminId:owner}]:[])
       ]
-    }).sort({type:1,sortOrder:1,createdAt:-1}).lean();
+    }).select("_id type title caption videoUrl sortOrder active ownerVipAdminId createdAt updatedAt").sort({type:1,sortOrder:1,createdAt:-1}).lean();
     res.set("Cache-Control","no-store");
-    // Return metadata only; large Base64 covers are fetched on demand by the image endpoint.
+    // Exclude Base64 image bytes in MongoDB itself; image data is fetched only by the lazy image endpoint.
      res.json({success:true,items:items.map(cleanVipChannelMediaMetadata)});
   }catch(e){console.error("VIP Channel content",e);res.status(500).json({success:false,message:"Unable to load VIP Channel content"});}
 });
