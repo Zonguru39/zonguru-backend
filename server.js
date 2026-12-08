@@ -704,8 +704,15 @@ app.post("/api/auth/login",async(req,res)=>{
     console.log("[vip-login] password verified", { elapsedMs:Date.now()-loginStartedAt });
 
     if(!user.emailVerified){
+      // Email auto-verification is a compatibility update, not part of the
+      // authentication critical path. Never hold a valid login response open
+      // while this supplementary MongoDB write completes.
       user.emailVerified=true;
-      await user.save();
+      void user.save().catch(saveError=>{
+        console.error("[vip-login] email verification background update failed", {
+          message:saveError?.message, code:saveError?.code
+        });
+      });
     }
 
     const loginAt=new Date();
