@@ -672,11 +672,14 @@ app.get("/api/admin/me",auth,async(req,res)=>{
 });
 
 app.post("/api/auth/login",async(req,res)=>{
+  const loginStartedAt=Date.now();
+  console.log("[vip-login] request received", { method:req.method, origin:req.headers.origin||"none" });
   try{
     const username=String(req.body?.username||"").trim();
     const loginType=String(req.body?.loginType||"email").toLowerCase();
     const password=String(req.body?.password||"");
     let user=null;
+    console.log("[vip-login] identity lookup started", { loginType });
 
     if(loginType==="phone"){
       const digits=username.replace(/\D/g,"");
@@ -693,8 +696,12 @@ app.post("/api/auth/login",async(req,res)=>{
       }).maxTimeMS(10000);
     }
 
-    if(!user||!(await verifyPasswordAsync(password,user.passwordHash)))
+    console.log("[vip-login] identity lookup finished", { found:!!user, elapsedMs:Date.now()-loginStartedAt });
+    if(!user||!(await verifyPasswordAsync(password,user.passwordHash))){
+      console.log("[vip-login] credentials rejected", { elapsedMs:Date.now()-loginStartedAt });
       return res.status(401).json({success:false,message:"Invalid login details or password"});
+    }
+    console.log("[vip-login] password verified", { elapsedMs:Date.now()-loginStartedAt });
 
     if(!user.emailVerified){
       user.emailVerified=true;
@@ -712,7 +719,7 @@ app.post("/api/auth/login",async(req,res)=>{
       .catch(logError=>console.error("login security notification failed",logError.message));
     res.json({success:true,token:signUser(user),user:publicUser(user)});
   }catch(e){
-    console.error("login",e);
+    console.error("[vip-login] failed", { message:e?.message, code:e?.code, elapsedMs:Date.now()-loginStartedAt });
     const timedOut=e?.code===50||/timed out|timeout|buffering timed out/i.test(String(e?.message||""));
     res.status(timedOut?503:500).json({success:false,message:timedOut?"Login service is busy. Please try again.":"Login failed"});
   }
