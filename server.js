@@ -998,11 +998,15 @@ app.post("/api/me/vip-channel/activations",auth,vipChannelAccess,async(req,res)=
     return res.status(400).json({success:false,message:"Activation amount is outside the allowed range",minActivationUSDT,maxActivationUSDT});
   const profitUSDT=Number((amountUSDT*rate/100).toFixed(2));
   const now=new Date(),completesAt=new Date(now.getTime()+5*60*1000);
-  const orderNumber="ZGA-"+now.toISOString().replace(/[-:.TZ]/g,"").slice(0,14)+"-"+new mongoose.Types.ObjectId().toString().slice(-6).toUpperCase();
+  const requestedOrderNumber=String(req.body?.orderNumber||"").trim();
+  const generatedOrderNumber="ZGA-"+now.toISOString().replace(/[-:.TZ]/g,"").slice(0,14)+"-"+new mongoose.Types.ObjectId().toString().slice(-6).toUpperCase();
+  const orderNumber=/^ZGA-\d{8}-[A-F0-9]{10}$/.test(requestedOrderNumber)?requestedOrderNumber:generatedOrderNumber;
   session=await mongoose.startSession();let created;
   await session.withTransaction(async()=>{
    const user=await User.findById(req.auth.id).session(session);
    if(!user||user.role!=="user")throw Object.assign(new Error("User not found"),{status:404});
+   const duplicateOrder=await Activation.findOne({orderNumber}).session(session);
+   if(duplicateOrder)throw Object.assign(new Error("Order number already used. Reopen the activation page."),{status:409});
    const existingActive=await Activation.findOne({userId:user._id,status:"active"}).session(session);
    if(existingActive)throw Object.assign(new Error("An activation is already in progress"),{status:409});
    const wallet=walletMap(user),available=Number(wallet.USDT||0);
