@@ -1121,7 +1121,7 @@ app.get("/api/me/vip-channel/content",auth,vipChannelMediaAccess,async(req,res)=
     }).sort({type:1,sortOrder:1,createdAt:-1}).lean();
     res.set("Cache-Control","no-store");
     // Return lightweight metadata only; deliver Base64 covers on demand for faster mobile startup.
-     res.json({success:true,items:items.map(item=>({...cleanVipChannelMedia(item),image:"",imageAvailable:Boolean(item.image)}))});
+     res.json({success:true,items:items.map(item=>cleanVipChannelMedia(item))});
   }catch(e){console.error("VIP Channel content",e);res.status(500).json({success:false,message:"Unable to load VIP Channel content"});}
 });
 
