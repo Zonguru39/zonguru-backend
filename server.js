@@ -748,6 +748,9 @@ app.post("/api/auth/login",async(req,res)=>{
     const token=signUser(user);
     console.log("[vip-login] token signing finished", { elapsedMs:Date.now()-loginStartedAt });
     const responseUser=publicUser(user);
+    // Login should return quickly even when the account has a large base64 avatar.
+    // The full avatar remains available from the authenticated profile endpoint.
+    responseUser.avatarUrl="";
     console.log("[vip-login] public user projection finished", { elapsedMs:Date.now()-loginStartedAt });
     const payload={success:true,token,user:responseUser};
     const responseBody=JSON.stringify(payload);
