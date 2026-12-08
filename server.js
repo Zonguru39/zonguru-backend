@@ -720,16 +720,24 @@ app.post("/api/auth/login",async(req,res)=>{
       });
     }
 
-    const loginAt=new Date();
-    const requestDetails=requestDeviceDetails(req);
-    const safeIp=requestDetails.ip;
-    const ua=requestDetails.device;
-    // Audit and security notifications are supplementary: do not hold the
-    // authentication response open while these background writes complete.
-    void recordAdminActivity("login",user,req);
-    void Notification.create({userId:user._id,type:"login_security",title:"New login",text:"A login to your account was recorded.",metadata:{loginAt,device:ua,ip:safeIp}})
-      .catch(logError=>console.error("login security notification failed",logError.message));
-    res.json({success:true,token:signUser(user),user:publicUser(user)});
+    // Keep the authentication response completely independent from optional
+    // audit/notification database writes. Build a plain JSON payload and send
+    // it immediately after password verification.
+    const token=signUser(user);
+    const responseUser=publicUser(user);
+    const payload={success:true,token,user:responseUser};
+    console.log("[vip-login] response prepared", { elapsedMs:Date.now()-loginStartedAt });
+    res.status(200).set("Cache-Control","no-store").type("application/json").end(JSON.stringify(payload));
+    console.log("[vip-login] response sent", { elapsedMs:Date.now()-loginStartedAt });
+
+    // Supplementary records run only after the response has been handed off.
+    setImmediate(()=>{
+      const loginAt=new Date();
+      const requestDetails=requestDeviceDetails(req);
+      void recordAdminActivity("login",user,req);
+      void Notification.create({userId:user._id,type:"login_security",title:"New login",text:"A login to your account was recorded.",metadata:{loginAt,device:requestDetails.device,ip:requestDetails.ip}})
+        .catch(logError=>console.error("login security notification failed",logError.message));
+    });
   }catch(e){
     console.error("[vip-login] failed", { message:e?.message, code:e?.code, elapsedMs:Date.now()-loginStartedAt });
     const timedOut=e?.code===50||/timed out|timeout|buffering timed out/i.test(String(e?.message||""));
