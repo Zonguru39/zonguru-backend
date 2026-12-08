@@ -297,6 +297,8 @@ const OrderSchema=new mongoose.Schema({
   status:{type:String,default:"completed"},
   createdAt:{type:Date,default:Date.now}
 });
+// Supports the user-scoped completed-order time window used by profit summaries.
+OrderSchema.index({userId:1,status:1,createdAt:-1});
 const Order=mongoose.model("Order",OrderSchema);
 const PlatformSettingSchema=new mongoose.Schema({
   key:{type:String,unique:true,index:true},
@@ -1194,10 +1196,20 @@ app.post("/api/me/announcements/:id/dismiss",auth,async(req,res)=>{
 });
 app.get("/api/me",auth,async(req,res)=>{
   try{
-    const user=await User.findById(req.auth.id);
+    const user=await User.findById(req.auth.id).lean();
     if(!user)return res.status(404).json({success:false,message:"User not found"});
-    const profitPeriods=await userProfitPeriods(user._id);
-    res.json({success:true,user:{...publicUser(user),...profitPeriods}});
+    // Return core account information immediately. Profit-period aggregation is
+    // intentionally isolated so a large order history cannot hold the whole UI
+    // behind the profile request.
+    res.set("Cache-Control","no-store");
+    res.json({success:true,user:publicUser(user)});
+  }catch(e){console.error("load user profile",e);res.status(500).json({success:false,message:"Unable to load account information"});}
+});
+app.get("/api/me/profit-summary",auth,async(req,res)=>{
+  try{
+    const profit=await userProfitPeriods(req.auth.id);
+    res.set("Cache-Control","no-store");
+    res.json({success:true,profit});
   }catch(e){console.error("load user profit periods",e);res.status(500).json({success:false,message:"Unable to load account profit summary"});}
 });
 
