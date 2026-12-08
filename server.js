@@ -15,6 +15,25 @@ app.options("*", cors());
 app.use(express.json({limit:"16mb"}));
 app.use(express.urlencoded({extended:false}));
 
+// Sweet-only diagnostics for authentication/profile connectivity. Never log
+// credentials, bearer tokens, request bodies, or personal account data.
+app.use((req,res,next)=>{
+  if(req.path==="/api/me"||req.path==="/api/auth/login"||(req.method==="OPTIONS"&&req.path==="/api/me")){
+    const started=Date.now();
+    console.log("[sweet-connectivity] request",{
+      method:req.method,path:req.path,origin:req.headers.origin||"none",
+      hasAuthorization:!!req.headers.authorization,
+      requestedHeaders:req.headers["access-control-request-headers"]||"none"
+    });
+    res.on("finish",()=>console.log("[sweet-connectivity] response",{
+      method:req.method,path:req.path,status:res.statusCode,elapsedMs:Date.now()-started,
+      allowOrigin:res.getHeader("access-control-allow-origin")||"none",
+      allowHeaders:res.getHeader("access-control-allow-headers")||"none"
+    }));
+  }
+  next();
+});
+
 const PORT = process.env.PORT || 3000;
 const MONGO_URL = process.env.MONGO_URL;
 const JWT_SECRET = process.env.JWT_SECRET || "change-me";
