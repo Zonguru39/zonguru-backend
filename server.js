@@ -736,7 +736,7 @@ app.post("/api/auth/login",async(req,res)=>{
     console.log("[vip-login] response prepared", { elapsedMs:Date.now()-loginStartedAt });
     res.on("finish",()=>console.log("[vip-login] http response finished", { status:res.statusCode, elapsedMs:Date.now()-loginStartedAt }));
     res.on("close",()=>{ if(!res.writableEnded) console.error("[vip-login] http response closed before completion", { elapsedMs:Date.now()-loginStartedAt }); });
-    res.status(200).set("Cache-Control","no-store").type("application/json").end(responseBody);
+    res.status(200).set("Cache-Control","no-store").type("application/json").set("Content-Length",String(Buffer.byteLength(responseBody))).end(responseBody);
     console.log("[vip-login] response end called", { elapsedMs:Date.now()-loginStartedAt });
 
     // Supplementary records run only after the response has been handed off.
