@@ -1175,7 +1175,7 @@ app.get("/api/me/vip-channel/content",auth,vipChannelMediaAccess,async(req,res)=
         {type:"entry",ownerVipAdminId:null},
         ...(owner?[{type:"entry",ownerVipAdminId:owner}]:[])
       ]
-    }).select("_id type title caption videoUrl sortOrder active ownerVipAdminId createdAt updatedAt").sort({type:1,sortOrder:1,createdAt:-1}).lean();
+    }).select("_id type title caption videoUrl hotProfileSlot hotPhotoOrder sortOrder active ownerVipAdminId createdAt updatedAt").sort({type:1,sortOrder:1,createdAt:-1}).lean();
     res.set("Cache-Control","no-store");
     // Exclude Base64 image bytes in MongoDB itself; image data is fetched only by the lazy image endpoint.
      res.json({success:true,items:items.map(cleanVipChannelMediaMetadata)});
