@@ -1218,14 +1218,37 @@ app.post("/api/me/announcements/:id/dismiss",auth,async(req,res)=>{
 });
 app.get("/api/me",auth,async(req,res)=>{
   try{
-    const user=await User.findById(req.auth.id).lean();
+    // Keep large avatar data and unrelated account arrays out of the critical
+    // profile response. The avatar is fetched separately after text/balance data
+    // has already rendered, and only when the client needs it.
+    const fields="username email phone role balance currency balances totalProfit referralCode referredBy frozenAmount creditPoints referralBonus creditScore vipLevel spinTickets";
+    const selectFields=req.query.includeAvatar==="1"?fields+" avatarUrl":fields;
+    const user=await User.findById(req.auth.id).select(selectFields).lean();
     if(!user)return res.status(404).json({success:false,message:"User not found"});
-    // Return core account information immediately. Profit-period aggregation is
-    // intentionally isolated so a large order history cannot hold the whole UI
-    // behind the profile request.
     res.set("Cache-Control","no-store");
     res.json({success:true,user:publicUser(user)});
   }catch(e){console.error("load user profile",e);res.status(500).json({success:false,message:"Unable to load account information"});}
+});
+
+app.get("/api/me/avatar",auth,async(req,res)=>{
+  try{
+    const user=await User.findById(req.auth.id).select("avatarUrl").lean();
+    if(!user)return res.status(404).json({success:false,message:"User not found"});
+    const raw=String(user.avatarUrl||"").trim();
+    if(!raw)return res.status(404).json({success:false,message:"No profile photo"});
+    if(/^https:\/\//i.test(raw)){
+      res.set("Cache-Control","private, max-age=300");
+      return res.json({success:true,avatarUrl:raw});
+    }
+    const match=raw.match(/^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i);
+    if(!match)return res.status(404).json({success:false,message:"Profile photo is unavailable"});
+    const buffer=Buffer.from(match[2],"base64");
+    if(!buffer.length)return res.status(404).json({success:false,message:"Profile photo is empty"});
+    res.set("Content-Type",match[1].toLowerCase());
+    res.set("Content-Length",String(buffer.length));
+    res.set("Cache-Control","private, max-age=300");
+    res.send(buffer);
+  }catch(e){console.error("load profile photo",e);res.status(500).json({success:false,message:"Unable to load profile photo"});}
 });
 app.get("/api/me/profit-summary",auth,async(req,res)=>{
   try{
