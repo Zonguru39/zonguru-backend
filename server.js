@@ -352,6 +352,11 @@ function cleanVipChannelMediaMetadata(item){
   delete media.photos;
   return media;
 }
+function sortVipChannelMedia(items){
+  // Sort in Node rather than MongoDB: base64 image fields can exceed MongoDB's
+  // in-memory sort threshold even though the result set itself is valid.
+  return items.sort((a,b)=>String(a.type||"").localeCompare(String(b.type||""))||Number(a.sortOrder||0)-Number(b.sortOrder||0)||(new Date(b.createdAt||0).getTime()-new Date(a.createdAt||0).getTime()));
+}
 
 
 
@@ -467,7 +472,7 @@ function normalizeVipChannelVideoUrl(value){
 app.get("/api/internal/vip-channel/media",async(req,res)=>{
   if(!authorizeVipChannelMediaBridge(req,res))return;
   try{
-    const items=await VipChannelMedia.find({}).sort({type:1,sortOrder:1,createdAt:-1}).lean();
+    const items=sortVipChannelMedia(await VipChannelMedia.find({}).lean());
     res.set("Cache-Control","no-store");
     res.json({success:true,items:items.map(cleanVipChannelMedia)});
   }catch(e){console.error("Internal VIP Channel media list:",e.message);res.status(500).json({success:false,message:"Unable to load Sweet VIP Channel content"});}
@@ -1117,7 +1122,7 @@ app.put("/api/admin/vip-channel/activation-settings",auth,admin,async(req,res)=>
 // Main-admin-only gallery management for VIP Channel media.
 app.get("/api/admin/vip-channel",auth,admin,async(req,res)=>{
  if(req.auth?.adminType!=="superadmin")return res.status(403).json({success:false,message:"Main admin only"});
- try{const items=await VipChannelMedia.find({}).sort({type:1,sortOrder:1,createdAt:-1}).lean();res.set("Cache-Control","no-store");res.json({success:true,items:items.map(cleanVipChannelMedia)});}
+ try{const items=sortVipChannelMedia(await VipChannelMedia.find({}).lean());res.set("Cache-Control","no-store");res.json({success:true,items:items.map(cleanVipChannelMedia)});}
  catch(e){console.error("List VIP Channel media",e);res.status(500).json({success:false,message:"Unable to load VIP Channel images"});}
 });
 app.post("/api/admin/vip-channel/items",auth,admin,async(req,res)=>{
@@ -1177,7 +1182,8 @@ app.get("/api/me/vip-channel/content",auth,vipChannelMediaAccess,async(req,res)=
         {type:"entry",ownerVipAdminId:null},
         ...(owner?[{type:"entry",ownerVipAdminId:owner}]:[])
       ]
-    }).select("_id type title caption videoUrl hotProfileSlot hotPhotoOrder sortOrder active ownerVipAdminId createdAt updatedAt").sort({type:1,sortOrder:1,createdAt:-1}).lean();
+    }).select("_id type title caption videoUrl hotProfileSlot hotPhotoOrder sortOrder active ownerVipAdminId createdAt updatedAt").lean();
+    sortVipChannelMedia(items);
     res.set("Cache-Control","no-store");
     // Exclude Base64 image bytes in MongoDB itself; image data is fetched only by the lazy image endpoint.
      res.json({success:true,items:items.map(cleanVipChannelMediaMetadata)});
