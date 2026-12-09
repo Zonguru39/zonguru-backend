@@ -331,8 +331,6 @@ const VipChannelMediaSchema=new mongoose.Schema({
   title:{type:String,default:"",maxlength:120},
   caption:{type:String,default:"",maxlength:240},
   image:{type:String,default:""},
-  photos:{type:[String],default:[]},
-  profile:{type:mongoose.Schema.Types.Mixed,default:null},
   videoUrl:{type:String,default:""},
   sortOrder:{type:Number,default:0,min:0,max:9999},
   active:{type:Boolean,default:true,index:true},
@@ -344,7 +342,7 @@ const VipChannelMediaSchema=new mongoose.Schema({
 },{collection:"vip_channel_media"});
 const VipChannelMedia=mongoose.model("VipChannelMedia",VipChannelMediaSchema);
 function cleanVipChannelMedia(item){
-  return {id:String(item._id),type:item.type,title:item.title||"",caption:item.caption||"",image:item.image||"",photoCount:Array.isArray(item.photos)?item.photos.length:0,profile:item.profile||null,videoUrl:item.videoUrl||"",sortOrder:Number(item.sortOrder||0),active:item.active!==false,createdAt:item.createdAt||null,updatedAt:item.updatedAt||null};
+  return {id:String(item._id),type:item.type,title:item.title||"",caption:item.caption||"",image:item.image||"",videoUrl:item.videoUrl||"",sortOrder:Number(item.sortOrder||0),active:item.active!==false,createdAt:item.createdAt||null,updatedAt:item.updatedAt||null};
 }
 function cleanVipChannelMediaMetadata(item){
   const media=cleanVipChannelMedia(item);
@@ -479,18 +477,14 @@ app.post("/api/internal/vip-channel/media",async(req,res)=>{
     const title=String(req.body?.title||"").trim();
     const caption=String(req.body?.caption||"").trim();
     const image=String(req.body?.image||"").trim();
-    const photos=Array.isArray(req.body?.photos)?req.body.photos.map(x=>String(x||"").trim()):[];
-    const profile=req.body?.profile&&typeof req.body.profile==="object"&&!Array.isArray(req.body.profile)?req.body.profile:null;
     const sortOrder=Number(req.body?.sortOrder||0);
     const videoUrl=type==="video"?normalizeVipChannelVideoUrl(req.body?.videoUrl):"";
     if(!["banner","entry","gallery","hot","video"].includes(type))return res.status(400).json({success:false,message:"Choose a valid content type"});
     if(!title||title.length>120||caption.length>240)return res.status(400).json({success:false,message:"Enter a title and keep the caption within 240 characters"});
     if(type==="video"&&videoUrl===null)return res.status(400).json({success:false,message:"Enter a public HTTPS video URL or iframe embed code"});
     if(!/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(image)||image.length>12*1024*1024)return res.status(400).json({success:false,message:"Upload a valid cover image no larger than 9 MB"});
-    if(type==="hot"&&(photos.length<1||photos.length>4||photos.some(x=>!/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(x)||x.length>700000)))return res.status(400).json({success:false,message:"Hot profiles require 1 to 4 valid compressed photos (each under 700 KB)"});
-    if(type==="hot"&&(!profile||!String(profile.name||"").trim()))return res.status(400).json({success:false,message:"Enter the Hot profile name and details"});
     if(!Number.isInteger(sortOrder)||sortOrder<0||sortOrder>9999)return res.status(400).json({success:false,message:"Sort order must be from 0 to 9999"});
-    const mediaData={type,title,caption,image,photos:type==="hot"?photos:[],profile:type==="hot"?profile:null,videoUrl:type==="video"?videoUrl:"",sortOrder,active:req.body?.active!==false,ownerVipAdminId:null,ownerVipAdminUsername:"Main Admin",updatedAt:new Date()};
+    const mediaData={type,title,caption,image,videoUrl:type==="video"?videoUrl:"",sortOrder,active:req.body?.active!==false,ownerVipAdminId:null,ownerVipAdminUsername:"Main Admin",updatedAt:new Date()};
     const legacyAdminMediaId=String(req.body?.legacyAdminMediaId||"").trim().slice(0,100);
     let item;
     if(legacyAdminMediaId){
@@ -516,8 +510,6 @@ app.put("/api/internal/vip-channel/media/:id",async(req,res)=>{
     if(req.body?.title!==undefined){update.title=String(req.body.title||"").trim();if(!update.title||update.title.length>120)return res.status(400).json({success:false,message:"Enter a title up to 120 characters"});}
     if(req.body?.caption!==undefined){update.caption=String(req.body.caption||"").trim();if(update.caption.length>240)return res.status(400).json({success:false,message:"Caption must be within 240 characters"});}
     if(req.body?.image!==undefined){const image=String(req.body.image||"").trim();if(!/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(image)||image.length>12*1024*1024)return res.status(400).json({success:false,message:"Upload a valid cover image no larger than 9 MB"});update.image=image;}
-    if(req.body?.photos!==undefined){const photos=Array.isArray(req.body.photos)?req.body.photos.map(x=>String(x||"").trim()):[];if((update.type||existing.type)==="hot"&&(photos.length<1||photos.length>4||photos.some(x=>!/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(x)||x.length>700000)))return res.status(400).json({success:false,message:"Hot profiles require 1 to 4 valid compressed photos (each under 700 KB)"});update.photos=photos;}
-    if(req.body?.profile!==undefined){const profile=req.body.profile;if(!profile||typeof profile!=="object"||Array.isArray(profile)||!String(profile.name||"").trim())return res.status(400).json({success:false,message:"Enter the Hot profile name and details"});update.profile=profile;}
     if(req.body?.videoUrl!==undefined||update.type==="video"){
       const value=req.body?.videoUrl!==undefined?req.body.videoUrl:(existing.videoUrl||"");
       const videoUrl=normalizeVipChannelVideoUrl(value);
@@ -1185,24 +1177,6 @@ app.get("/api/me/vip-channel/content",auth,vipChannelMediaAccess,async(req,res)=
   }catch(e){console.error("VIP Channel content",e);res.status(500).json({success:false,message:"Unable to load VIP Channel content"});}
 });
 
-app.get("/api/me/vip-channel/media/:id/photos/:index",auth,vipChannelMediaAccess,async(req,res)=>{
-  try{
-    if(!mongoose.isValidObjectId(req.params.id))return res.status(400).json({success:false,message:"Invalid media ID"});
-    const index=Number(req.params.index);
-    if(!Number.isInteger(index)||index<0||index>3)return res.status(400).json({success:false,message:"Invalid photo index"});
-    const item=await VipChannelMedia.findOne({_id:req.params.id,active:{$ne:false}}).select("type photos ownerVipAdminId").lean();
-    if(!item||item.type!=="hot"||!Array.isArray(item.photos)||!item.photos[index])return res.status(404).json({success:false,message:"Profile photo not found"});
-    const raw=String(item.photos[index]);
-    const match=raw.match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=]+)$/i);
-    if(!match)return res.status(404).json({success:false,message:"Profile photo is unavailable"});
-    const mime=match[1].toLowerCase()==="jpg"?"jpeg":match[1].toLowerCase();
-    const bytes=Buffer.from(match[2],"base64");
-    res.set("Content-Type","image/"+mime);
-    res.set("Cache-Control","private, max-age=300");
-    res.set("X-Content-Type-Options","nosniff");
-    return res.send(bytes);
-  }catch(e){console.error("VIP Channel profile photo",e);res.status(500).json({success:false,message:"Unable to load profile photo"});}
-});
 app.get("/api/me/vip-channel/media/:id/image",auth,vipChannelMediaAccess,async(req,res)=>{
    try{
      if(!mongoose.isValidObjectId(req.params.id))return res.status(400).json({success:false,message:"Invalid media ID"});
