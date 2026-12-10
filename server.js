@@ -1151,6 +1151,53 @@ app.get("/api/me/vip-channel/media/:id/image",auth,vipChannelMediaAccess,async(r
    }catch(e){console.error("VIP Channel image delivery",e);res.status(500).json({success:false,message:"Unable to load VIP Channel image"});}
  });
  
+// Sweet Home media is available to signed-in platform users without unlocking VIP Channel.
+// Keep the VIP Channel endpoints above protected by vipChannelMediaAccess.
+app.get("/api/me/sweet-home/media",auth,async(req,res)=>{
+ if(!vipChannelUserOnly(req,res))return;
+ try{
+  const user=await User.findById(req.auth.id).select("vipChannelOwnerAdminId").lean();
+  if(!user)return res.status(404).json({success:false,message:"User not found"});
+  const owner=String(user.vipChannelOwnerAdminId||"");
+  const items=await VipChannelMedia.find({
+   active:{$ne:false},
+   type:{$in:["banner","entry","gallery"]},
+   $or:[
+    {type:{$ne:"entry"}},
+    {type:"entry",ownerVipAdminId:null},
+    ...(owner?[{type:"entry",ownerVipAdminId:owner}]:[])
+   ]
+  }).select("_id type title caption videoUrl sortOrder active ownerVipAdminId createdAt updatedAt").lean();
+  sortVipChannelMedia(items);
+  res.set("Cache-Control","no-store");
+  res.json({success:true,items:items.map(cleanVipChannelMediaMetadata)});
+ }catch(e){console.error("Sweet Home media",e);res.status(500).json({success:false,message:"Unable to load Home images"});}
+});
+
+app.get("/api/me/sweet-home/media/:id/image",auth,async(req,res)=>{
+ if(!vipChannelUserOnly(req,res))return;
+ try{
+  if(!mongoose.isValidObjectId(req.params.id))return res.status(400).json({success:false,message:"Invalid media ID"});
+  const item=await VipChannelMedia.findOne({
+   _id:req.params.id,active:{$ne:false},type:{$in:["banner","entry","gallery"]}
+  }).select("image type ownerVipAdminId").lean();
+  if(!item)return res.status(404).json({success:false,message:"Home image not found"});
+  if(item.type==="entry"&&item.ownerVipAdminId){
+   const user=await User.findById(req.auth.id).select("vipChannelOwnerAdminId").lean();
+   if(!user||String(user.vipChannelOwnerAdminId||"")!==String(item.ownerVipAdminId))
+    return res.status(404).json({success:false,message:"Home image not found"});
+  }
+  const raw=String(item.image||"");
+  const match=raw.match(/^data:(image\\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i);
+  if(!match)return res.status(404).json({success:false,message:"Home image is unavailable"});
+  const buffer=Buffer.from(match[2],"base64");
+  res.set("Content-Type",match[1].toLowerCase());
+  res.set("Content-Length",String(buffer.length));
+  res.set("Cache-Control","private, max-age=300");
+  res.send(buffer);
+ }catch(e){console.error("Sweet Home image delivery",e);res.status(500).json({success:false,message:"Unable to load Home image"});}
+});
+
 app.get("/api/me/announcements",auth,async(req,res)=>{
   try{
     const rows=await Announcement.find({
