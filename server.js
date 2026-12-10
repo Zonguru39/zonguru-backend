@@ -133,7 +133,7 @@ const UserSchema=new mongoose.Schema({
   recentTaskProductIds:[mongoose.Schema.Types.ObjectId],
   createdAt:{type:Date,default:Date.now}
 });
-UserSchema.index({registrationDeviceHash:1},{unique:true,partialFilterExpression:{registrationDeviceHash:{$type:"string"}},name:"sweet_registration_device_unique"});
+UserSchema.index({registrationDeviceHash:1},{partialFilterExpression:{registrationDeviceHash:{$type:"string"}},name:"sweet_registration_device_lookup"});
 const InviteCodeSchema=new mongoose.Schema({
   code:{type:String,unique:true,index:true},
   ownerAdminId:{type:String,default:null},
@@ -159,6 +159,30 @@ const VipChannelInviteCodeSchema=new mongoose.Schema({
   revokedAt:{type:Date,default:null}
 },{collection:"vip_channel_invite_codes",strict:false});
 const VipChannelInviteCode=mongoose.model("VipChannelInviteCode",VipChannelInviteCodeSchema);
+
+const SweetRegistrationRequestSchema=new mongoose.Schema({
+  username:{type:String,required:true,trim:true},
+  email:{type:String,required:true,lowercase:true,trim:true},
+  phone:{type:String,required:true,trim:true},
+  dateOfBirth:{type:Date,default:null},
+  passwordHash:{type:String,required:true,select:false},
+  inviteCode:{type:String,required:true,uppercase:true,trim:true},
+  registrationDeviceHash:{type:String,required:true,index:true},
+  registrationIpHash:{type:String,default:""},
+  vipChannelOwnerAdminId:{type:String,required:true,index:true},
+  vipChannelOwnerAdminUsername:{type:String,default:""},
+  status:{type:String,enum:["pending","approved","rejected"],default:"pending",index:true},
+  requestedAt:{type:Date,default:Date.now,index:true},
+  expiresAt:{type:Date,default:()=>new Date(Date.now()+24*60*60*1000)},
+  reviewedAt:{type:Date,default:null},
+  reviewedBy:{type:String,default:""},
+  reviewNote:{type:String,default:""}
+},{collection:"sweet_registration_requests",strict:false});
+SweetRegistrationRequestSchema.index({registrationDeviceHash:1},{unique:true,partialFilterExpression:{status:"pending"},name:"sweet_pending_device_unique"});
+SweetRegistrationRequestSchema.index({username:1},{unique:true,partialFilterExpression:{status:"pending"},name:"sweet_pending_username_unique"});
+SweetRegistrationRequestSchema.index({email:1},{unique:true,partialFilterExpression:{status:"pending"},name:"sweet_pending_email_unique"});
+const SweetRegistrationRequest=mongoose.model("SweetRegistrationRequest",SweetRegistrationRequestSchema);
+
 
 // Shared VIP Channel admin records are managed by the separate admin service.
 // The platform backend reads only activation policy fields from this collection.
@@ -563,6 +587,10 @@ app.post("/api/auth/register",async(req,res)=>{
     const registrationDeviceHash=isVipChannelRegistration?crypto.createHash("sha256").update("sweet-device-v1:"+deviceId).digest("hex"):"";
     const registrationIp=requestDeviceDetails(req).ip;
     const registrationIpHash=isVipChannelRegistration?crypto.createHash("sha256").update("sweet-ip-v1:"+registrationIp).digest("hex"):"";
+    if(isVipChannelRegistration){
+      const alreadyPending=await SweetRegistrationRequest.findOne({registrationDeviceHash,status:"pending"}).select("_id").lean();
+      if(alreadyPending)return res.status(202).json({success:true,pending:true,message:"Your registration request has been received. Your account will be reviewed and approved within 24 hours."});
+    }
     let dateOfBirth=null;
 
     if(username.length<3)return res.status(400).json({success:false,message:"Username must be at least 3 characters"});
@@ -586,7 +614,7 @@ app.post("/api/auth/register",async(req,res)=>{
     if(await User.findOne({username}))return res.status(409).json({success:false,message:"Username is already registered"});
     if(await User.findOne({email}))return res.status(409).json({success:false,message:"This email is already registered"});
     if(isVipChannelRegistration&&await User.findOne({phone}))return res.status(409).json({success:false,message:"This phone number is already registered"});
-    if(isVipChannelRegistration&&await User.exists({registrationDeviceHash}))return res.status(409).json({success:false,message:"This device has already been used to register a Sweet account. Please sign in to your existing account."});
+    const deviceAlreadyUsed=isVipChannelRegistration?!!(await User.exists({registrationDeviceHash})):false;
 
     // VIP Channel codes live in their own collection and can never be used
     // to assign a user to a legacy Second Admin account (or vice versa).
@@ -621,6 +649,25 @@ app.post("/api/auth/register",async(req,res)=>{
       if(!referrer)return res.status(400).json({success:false,message:"Invalid or inactive invite code"});
       ownerAdminId=referrer.ownerAdminId||null;
       ownerAdminUsername=referrer.ownerAdminUsername||"";
+    }
+
+
+    if(isVipChannelRegistration&&deviceAlreadyUsed){
+      try{
+        await SweetRegistrationRequest.create({
+          username,email,phone,dateOfBirth,passwordHash:hashPassword(password),inviteCode,
+          registrationDeviceHash,registrationIpHash,
+          vipChannelOwnerAdminId,vipChannelOwnerAdminUsername,
+          status:"pending",requestedAt:new Date(),expiresAt:new Date(Date.now()+24*60*60*1000)
+        });
+      }catch(pendingError){
+        if(pendingError?.code===11000){
+          const existing=await SweetRegistrationRequest.findOne({registrationDeviceHash,status:"pending"}).select("_id").lean();
+          if(existing)return res.status(202).json({success:true,pending:true,message:"Your registration request has been received. Your account will be reviewed and approved within 24 hours."});
+        }
+        throw pendingError;
+      }
+      return res.status(202).json({success:true,pending:true,message:"Your registration request has been received. Your account will be reviewed and approved within 24 hours."});
     }
 
     let referralCode;
@@ -697,7 +744,6 @@ app.post("/api/auth/register",async(req,res)=>{
     res.json({success:true,message:"Registration successful",token:signUser(user),user:publicUser(user)});
   }catch(e){
     console.error("register",e);
-    if(isVipChannelRegistration&&e?.code===11000&&String(e?.message||"").includes("sweet_registration_device_unique"))return res.status(409).json({success:false,message:"This device has already been used to register a Sweet account. Please sign in to your existing account."});
     res.status(500).json({success:false,message:e.message||"Registration failed"});
   }
 });
@@ -2246,7 +2292,16 @@ app.get("/api/admin/activity",auth,admin,async(req,res)=>{
 });
 app.get("/api/admin/users",auth,admin,async(req,res)=>{
   const users=await User.find().sort({createdAt:-1}).lean();
-  const safeUsers=users.map(({passwordHash,withdrawalPasswordHash,...user})=>user);
+  const duplicateIpRows=await User.aggregate([
+    {$match:{role:"user",registrationIpHash:{$type:"string",$ne:""}}},
+    {$group:{_id:"$registrationIpHash",count:{$sum:1}}},
+    {$match:{count:{$gt:1}}}
+  ]);
+  const duplicateIpHashes=new Set(duplicateIpRows.map(row=>String(row._id)));
+  const safeUsers=users.map(({passwordHash,withdrawalPasswordHash,registrationIpHash,...user})=>({
+    ...user,duplicateRegistrationIp:!!registrationIpHash&&duplicateIpHashes.has(String(registrationIpHash))
+  }));
+  res.set("Cache-Control","no-store");
   res.json({success:true,users:safeUsers});
 });
 app.get("/api/admin/dashboard/income",auth,admin,async(req,res)=>{
@@ -2709,6 +2764,10 @@ app.put("/api/admin/gallery/feed",auth,admin,async(req,res)=>{try{if(req.auth?.a
 async function start(){
   if(!MONGO_URL)throw new Error("MONGO_URL is not configured");
   await mongoose.connect(MONGO_URL);
+  // Sweet now supports admin-reviewed repeat-device registrations. Remove the
+  // former unique device index without touching user records; keep a lookup index.
+  try{await User.collection.dropIndex("sweet_registration_device_unique");}
+  catch(indexError){if(indexError?.codeName!=="IndexNotFound"&&indexError?.code!==27)console.warn("Sweet device index migration:",indexError.message);}
   // Do not rewrite existing user balances during server startup. User balances
   // must remain unchanged; wallet normalization requires an explicit, audited recovery.
   await ensureProductCatalog();
