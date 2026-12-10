@@ -2768,6 +2768,7 @@ async function start(){
   // former unique device index without touching user records; keep a lookup index.
   try{await User.collection.dropIndex("sweet_registration_device_unique");}
   catch(indexError){if(indexError?.codeName!=="IndexNotFound"&&indexError?.code!==27)console.warn("Sweet device index migration:",indexError.message);}
+  await User.collection.createIndex({registrationDeviceHash:1},{partialFilterExpression:{registrationDeviceHash:{$type:"string"}},name:"sweet_registration_device_lookup"});
   // Do not rewrite existing user balances during server startup. User balances
   // must remain unchanged; wallet normalization requires an explicit, audited recovery.
   await ensureProductCatalog();
