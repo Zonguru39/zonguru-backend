@@ -9,7 +9,7 @@ const app = express();
 app.use(cors({
   origin: true,
   methods: ["GET","POST","PUT","PATCH","DELETE","OPTIONS"],
-  allowedHeaders: ["Content-Type","Authorization","X-Vip-Channel-Token","Cache-Control","Pragma"]
+  allowedHeaders: ["Content-Type","Authorization","Cache-Control","Pragma"]
 }));
 app.options("*", cors());
 app.use(express.json({limit:"16mb"}));
@@ -96,9 +96,6 @@ const UserSchema=new mongoose.Schema({
   emailVerified:{type:Boolean,default:true},
   passwordHash:{type:String,required:true},
   withdrawalPasswordHash:{type:String,default:""},
-  vipChannelPinHash:{type:String,default:"",select:false},
-  vipChannelPinFailedAttempts:{type:Number,default:0,min:0,max:5},
-  vipChannelPinBlockedUntil:{type:Date,default:null},
   bankAccounts:[{bankName:{type:String,required:true},accountName:{type:String,required:true},accountNumber:{type:String,required:true},additionalDetails:{type:String,default:""},createdAt:{type:Date,default:Date.now}}],
   role:{type:String,default:"user"},
   balance:{type:Number,default:0},
@@ -940,10 +937,6 @@ async function vipChannelMediaAccess(req,res,next){
     res.status(500).json({success:false,message:"Unable to verify VIP Channel media access"});
   }
 }
-function issueVipChannelToken(user){
-  return jwt.sign({id:String(user._id),scope:"vip-channel"},JWT_SECRET,{expiresIn:"30m"});
-}
-
 app.get("/api/me/vip-channel/support",auth,vipChannelAccess,async(req,res)=>{
   if(!vipChannelUserOnly(req,res))return;
   try{
@@ -957,62 +950,6 @@ app.get("/api/me/vip-channel/support",auth,vipChannelAccess,async(req,res)=>{
     console.error("VIP Channel customer service lookup",e);
     res.status(500).json({success:false,message:"Unable to load VIP Channel customer service"});
   }
-});
-
-app.get("/api/me/vip-channel/status",auth,async(req,res)=>{
-  if(!vipChannelUserOnly(req,res))return;
-  try{
-    const user=await User.findById(req.auth.id).select("+vipChannelPinHash");
-    if(!user)return res.status(404).json({success:false,message:"User not found"});
-    res.set("Cache-Control","no-store");
-    res.json({success:true,hasPin:Boolean(user.vipChannelPinHash)});
-  }catch(e){console.error("VIP Channel lock status",e);res.status(500).json({success:false,message:"Unable to check VIP Channel lock"});}
-});
-app.post("/api/me/vip-channel/pin/setup",auth,async(req,res)=>{
-  if(!vipChannelUserOnly(req,res))return;
-  try{
-    const pin=String(req.body?.pin||"");
-    if(!/^\d{6}$/.test(pin))return res.status(400).json({success:false,message:"PIN must contain exactly 6 digits"});
-    const user=await User.findById(req.auth.id).select("+vipChannelPinHash");
-    if(!user)return res.status(404).json({success:false,message:"User not found"});
-    if(user.vipChannelPinHash)return res.status(409).json({success:false,message:"A VIP Channel lock is already set. Enter your PIN to unlock."});
-    const pinHash=hashPassword(pin);
-    const saved=await User.updateOne(
-      {_id:user._id,$or:[{vipChannelPinHash:{$exists:false}},{vipChannelPinHash:null},{vipChannelPinHash:""}]},
-      {$set:{vipChannelPinHash:pinHash,vipChannelPinFailedAttempts:0,vipChannelPinBlockedUntil:null,vipChannelJoinedAt:new Date()}}
-    );
-    if(!saved.modifiedCount)return res.status(409).json({success:false,message:"A VIP Channel lock is already set. Enter your PIN to unlock."});
-    res.set("Cache-Control","no-store");
-    res.json({success:true,channelToken:issueVipChannelToken(user),expiresIn:1800,message:"VIP Channel lock saved"});
-  }catch(e){console.error("VIP Channel PIN setup",e);res.status(500).json({success:false,message:"Unable to save VIP Channel lock"});}
-});
-app.post("/api/me/vip-channel/pin/verify",auth,async(req,res)=>{
-  if(!vipChannelUserOnly(req,res))return;
-  try{
-    const pin=String(req.body?.pin||"");
-    if(!/^\d{6}$/.test(pin))return res.status(400).json({success:false,message:"Enter your 6-digit PIN"});
-    const user=await User.findById(req.auth.id).select("+vipChannelPinHash");
-    if(!user)return res.status(404).json({success:false,message:"User not found"});
-    if(!user.vipChannelPinHash)return res.status(409).json({success:false,message:"Set a VIP Channel lock first"});
-    const now=new Date(),blockedUntil=user.vipChannelPinBlockedUntil?new Date(user.vipChannelPinBlockedUntil):null;
-    if(blockedUntil&&blockedUntil.getTime()>now.getTime())return res.status(429).json({success:false,message:"Too many incorrect PIN attempts. Try again later.",retryAfterSeconds:Math.ceil((blockedUntil.getTime()-now.getTime())/1000)});
-    if(!verifyPassword(pin,user.vipChannelPinHash)){
-      const failedUser=await User.findByIdAndUpdate(user._id,{$inc:{vipChannelPinFailedAttempts:1}},{new:true}).select("vipChannelPinFailedAttempts vipChannelPinBlockedUntil");
-      if(!failedUser)return res.status(404).json({success:false,message:"User not found"});
-      const failed=Number(failedUser.vipChannelPinFailedAttempts||0);
-      const concurrentBlock=failedUser.vipChannelPinBlockedUntil?new Date(failedUser.vipChannelPinBlockedUntil):null;
-      if(failed>=5){
-        const lockUntil=new Date(Date.now()+15*60*1000);
-        await User.updateOne({_id:user._id},{$set:{vipChannelPinFailedAttempts:0,vipChannelPinBlockedUntil:lockUntil}});
-        return res.status(429).json({success:false,message:"Too many incorrect PIN attempts. Try again in 15 minutes.",retryAfterSeconds:900});
-      }
-      if(concurrentBlock&&concurrentBlock.getTime()>Date.now())return res.status(429).json({success:false,message:"Too many incorrect PIN attempts. Try again later.",retryAfterSeconds:Math.ceil((concurrentBlock.getTime()-Date.now())/1000)});
-      return res.status(401).json({success:false,message:"Incorrect PIN. Please try again.",remainingAttempts:Math.max(0,5-failed)});
-    }
-    await User.updateOne({_id:user._id},{$set:{vipChannelPinFailedAttempts:0,vipChannelPinBlockedUntil:null,vipChannelJoinedAt:user.vipChannelJoinedAt||new Date()}});
-    res.set("Cache-Control","no-store");
-    res.json({success:true,channelToken:issueVipChannelToken(user),expiresIn:1800,message:"VIP Channel unlocked"});
-  }catch(e){console.error("VIP Channel PIN verification",e);res.status(500).json({success:false,message:"Unable to verify VIP Channel PIN"});}
 });
 
 async function settleDueActivations(){
@@ -2516,9 +2453,7 @@ app.put("/api/admin/users/:id/bank-accounts",auth,admin,async(req,res)=>{
     res.json({success:true,message:"User bank information updated",bankAccounts:(saved.bankAccounts||[]).map(a=>({id:a._id,bankName:a.bankName,accountName:a.accountName,accountNumber:a.accountNumber,additionalDetails:a.additionalDetails||"",createdAt:a.createdAt}))});
   }catch(e){console.error("Admin update user bank accounts",e);res.status(500).json({success:false,message:"Unable to update bank information"});}
 });
-app.post("/api/admin/users/:id/reset-vip-channel-pin",auth,admin,async(req,res)=>{
- try{if(!mongoose.isValidObjectId(req.params.id))return res.status(400).json({success:false,message:"Invalid user id"});const pin=String(req.body?.newPin||"");if(!/^\d{6}$/.test(pin))return res.status(400).json({success:false,message:"VIP Channel PIN must be exactly 6 digits"});const user=await User.findById(req.params.id);if(!user||user.role!=="user")return res.status(404).json({success:false,message:"Platform user not found"});if(req.auth?.adminType!=="superadmin"&&String(user.ownerAdminId||"")!==String(req.auth.id))return res.status(403).json({success:false,message:"You may only manage your assigned users"});user.vipChannelPinHash=hashPassword(pin);user.vipChannelPinFailedAttempts=0;user.vipChannelPinBlockedUntil=null;await user.save();const saved=await User.findById(user._id).select("+vipChannelPinHash role");if(!saved||saved.role!=="user"||!verifyPassword(pin,saved.vipChannelPinHash))return res.status(500).json({success:false,message:"VIP Channel PIN reset could not be verified"});res.set("Cache-Control","no-store");res.json({success:true,pinChanged:true,message:"VIP Channel PIN reset successfully"});}catch(e){console.error("Admin reset VIP Channel PIN",e);res.status(500).json({success:false,message:"Unable to reset VIP Channel PIN"});}
-});
+
 app.post("/api/admin/users/:id/reset-password",auth,admin,async(req,res)=>{
   try{
     if(!mongoose.isValidObjectId(req.params.id))
