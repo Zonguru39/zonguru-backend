@@ -1188,7 +1188,7 @@ app.get("/api/me/sweet-home/media/:id/image",auth,async(req,res)=>{
     return res.status(404).json({success:false,message:"Home image not found"});
   }
   const raw=String(item.image||"");
-  const match=raw.match(/^data:(image\\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i);
+  const match=raw.match(/^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i);
   if(!match)return res.status(404).json({success:false,message:"Home image is unavailable"});
   const buffer=Buffer.from(match[2],"base64");
   res.set("Content-Type",match[1].toLowerCase());
