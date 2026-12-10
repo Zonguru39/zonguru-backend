@@ -124,6 +124,8 @@ const UserSchema=new mongoose.Schema({
   vipChannelOwnerAdminId:{type:String,default:null,index:true},
   vipChannelOwnerAdminUsername:{type:String,default:""},
   vipChannelInviteCodeUsed:{type:String,default:""},
+  registrationDeviceHash:{type:String},
+  registrationIpHash:{type:String},
   vipChannelJoinedAt:{type:Date,default:null,index:true},
   vipChannelSuspended:{type:Boolean,default:false,index:true},
   vipChannelSuspendedAt:{type:Date,default:null},
@@ -131,6 +133,7 @@ const UserSchema=new mongoose.Schema({
   recentTaskProductIds:[mongoose.Schema.Types.ObjectId],
   createdAt:{type:Date,default:Date.now}
 });
+UserSchema.index({registrationDeviceHash:1},{unique:true,partialFilterExpression:{registrationDeviceHash:{$type:"string"}},name:"sweet_registration_device_unique"});
 const InviteCodeSchema=new mongoose.Schema({
   code:{type:String,unique:true,index:true},
   ownerAdminId:{type:String,default:null},
@@ -554,7 +557,12 @@ app.post("/api/auth/register",async(req,res)=>{
     const password=String(body.password||"");
     const inviteCode=String(body.inviteCode||"").trim().toUpperCase();
     const isVipChannelRegistration=String(body.channel||"").trim().toLowerCase()==="vip-channel";
+    const deviceId=String(body.deviceId||"").trim().toLowerCase();
     const dobInput=String(body.dateOfBirth||"").trim();
+    if(isVipChannelRegistration&&!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(deviceId))return res.status(400).json({success:false,message:"Unable to verify this device. Please refresh the page and try again."});
+    const registrationDeviceHash=isVipChannelRegistration?crypto.createHash("sha256").update("sweet-device-v1:"+deviceId).digest("hex"):"";
+    const registrationIp=requestDeviceDetails(req).ip;
+    const registrationIpHash=isVipChannelRegistration?crypto.createHash("sha256").update("sweet-ip-v1:"+registrationIp).digest("hex"):"";
     let dateOfBirth=null;
 
     if(username.length<3)return res.status(400).json({success:false,message:"Username must be at least 3 characters"});
@@ -578,6 +586,7 @@ app.post("/api/auth/register",async(req,res)=>{
     if(await User.findOne({username}))return res.status(409).json({success:false,message:"Username is already registered"});
     if(await User.findOne({email}))return res.status(409).json({success:false,message:"This email is already registered"});
     if(isVipChannelRegistration&&await User.findOne({phone}))return res.status(409).json({success:false,message:"This phone number is already registered"});
+    if(isVipChannelRegistration&&await User.exists({registrationDeviceHash}))return res.status(409).json({success:false,message:"This device has already been used to register a Sweet account. Please sign in to your existing account."});
 
     // VIP Channel codes live in their own collection and can never be used
     // to assign a user to a legacy Second Admin account (or vice versa).
@@ -626,6 +635,7 @@ app.post("/api/auth/register",async(req,res)=>{
       inviteCodeUsed:inviteCode,
       vipChannelOwnerAdminId,vipChannelOwnerAdminUsername,
       vipChannelInviteCodeUsed:vipInvite?inviteCode:"",
+      ...(isVipChannelRegistration?{registrationDeviceHash,registrationIpHash}:{}),
       creditPoints:vipInvite?100:0,
       referralBonus:0
     });
@@ -687,6 +697,7 @@ app.post("/api/auth/register",async(req,res)=>{
     res.json({success:true,message:"Registration successful",token:signUser(user),user:publicUser(user)});
   }catch(e){
     console.error("register",e);
+    if(isVipChannelRegistration&&e?.code===11000&&String(e?.message||"").includes("sweet_registration_device_unique"))return res.status(409).json({success:false,message:"This device has already been used to register a Sweet account. Please sign in to your existing account."});
     res.status(500).json({success:false,message:e.message||"Registration failed"});
   }
 });
