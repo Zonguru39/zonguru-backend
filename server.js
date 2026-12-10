@@ -1161,7 +1161,7 @@ app.get("/api/me/sweet-home/media",auth,async(req,res)=>{
   const owner=String(user.vipChannelOwnerAdminId||"");
   const items=await VipChannelMedia.find({
    active:{$ne:false},
-   type:{$in:["banner","entry","gallery","video"]},
+   type:{$in:["banner","entry","gallery","hot","video"]},
    $or:[
     {type:{$ne:"entry"}},
     {type:"entry",ownerVipAdminId:null},
@@ -1179,7 +1179,7 @@ app.get("/api/me/sweet-home/media/:id/image",auth,async(req,res)=>{
  try{
   if(!mongoose.isValidObjectId(req.params.id))return res.status(400).json({success:false,message:"Invalid media ID"});
   const item=await VipChannelMedia.findOne({
-   _id:req.params.id,active:{$ne:false},type:{$in:["banner","entry","gallery","video"]}
+   _id:req.params.id,active:{$ne:false},type:{$in:["banner","entry","gallery","hot","video"]}
   }).select("image type ownerVipAdminId").lean();
   if(!item)return res.status(404).json({success:false,message:"Home image not found"});
   if(item.type==="entry"&&item.ownerVipAdminId){
