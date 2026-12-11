@@ -231,7 +231,8 @@ const BonusSchema=new mongoose.Schema({
  createdBy:{type:String,default:"admin"},
  title:{type:String,default:"Bonus"},
  message:{type:String,default:""},
- amountUSDT:{type:Number,required:true,min:0.01},
+ amountUSD:{type:Number,default:null,min:0.01},
+ amountUSDT:{type:Number,default:null,min:0.01},
  expiresAt:{type:Date,required:true,index:true},
  status:{type:String,enum:["active","claimed","expired"],default:"active",index:true},
  claimedAt:{type:Date,default:null},
@@ -1946,45 +1947,69 @@ app.get("/api/orders",auth,async(req,res)=>{
 });
 
 
+function adminUserScopeFilter(req){
+ if(req.auth?.platformScope==="vip-channel"){
+  if(req.auth?.adminType==="vip_channel_admin")return {role:"user",vipChannelOwnerAdminId:String(req.auth.id)};
+  if(req.auth?.adminType==="second_admin")return {role:"user",ownerAdminId:String(req.auth.id),$or:[{vipChannelOwnerAdminId:{$exists:true,$ne:null}},{vipChannelJoinedAt:{$exists:true,$ne:null}}]};
+  return {role:"user",$or:[{vipChannelOwnerAdminId:{$exists:true,$ne:null}},{vipChannelJoinedAt:{$exists:true,$ne:null}}]};
+ }
+ const filter={role:"user"};
+ if(req.auth?.adminType!=="superadmin")filter.ownerAdminId=String(req.auth.id);
+ return filter;
+}
+function adminTargetUserFilter(req,target,ids){
+ const filter=adminUserScopeFilter(req);
+ if(target!=="all")filter._id={$in:ids};
+ return filter;
+}
+app.get("/api/admin/notifications",auth,admin,async(req,res)=>{
+ try{
+  const ids=await User.find(adminUserScopeFilter(req)).distinct("_id");
+  const rows=await Notification.find({userId:{$in:ids}}).sort({createdAt:-1}).limit(500).lean();
+  res.set("Cache-Control","no-store");res.json({success:true,notifications:rows});
+ }catch(e){console.error("admin notification history",e);res.status(500).json({success:false,message:"Unable to load notification history"});}
+});
 app.post("/api/admin/notifications",auth,admin,async(req,res)=>{
  try{
   const title=String(req.body?.title||"Admin message").trim().slice(0,120);
   const message=String(req.body?.message||"").trim().slice(0,2000);
   if(!message)return res.status(400).json({success:false,message:"Notification message is required"});
-  const target=String(req.body?.target||"all");let users;
-  if(target==="all"){const filter={role:"user"};if(req.auth?.adminType!=="superadmin")filter.ownerAdminId=String(req.auth.id);users=await User.find(filter).select("_id").lean();}
-  else{const ids=Array.isArray(req.body?.userIds)?req.body.userIds.map(String).filter(mongoose.isValidObjectId):[];if(!ids.length)return res.status(400).json({success:false,message:"Select at least one user"});const filter={_id:{$in:ids},role:"user"};if(req.auth?.adminType!=="superadmin")filter.ownerAdminId=String(req.auth.id);users=await User.find(filter).select("_id").lean();}
+  const target=String(req.body?.target||"all");
+  const ids=Array.isArray(req.body?.userIds)?req.body.userIds.map(String).filter(mongoose.isValidObjectId):[];
+  if(target!=="all"&&!ids.length)return res.status(400).json({success:false,message:"Select at least one user"});
+  const users=await User.find(adminTargetUserFilter(req,target,ids)).select("_id").lean();
   if(!users.length)return res.status(400).json({success:false,message:"No eligible users found"});
-  await Notification.insertMany(users.map(u=>({userId:u._id,type:"admin_message",title,text:message,metadata:{}})));
+  await Notification.insertMany(users.map(u=>({userId:u._id,type:"admin_message",title,text:message,metadata:{source:"sweet-admin"}})));
   res.json({success:true,count:users.length});
  }catch(e){console.error("admin notification",e);res.status(500).json({success:false,message:"Unable to send notification"});}
 });
-
 app.get("/api/admin/bonuses",auth,admin,async(req,res)=>{
- try{await Bonus.updateMany({status:"active",expiresAt:{$lte:new Date()},claimedAt:null},{$set:{status:"expired"}});const filter={};if(req.auth?.adminType!=="superadmin"){const ids=await User.find({role:"user",ownerAdminId:String(req.auth.id)}).distinct("_id");filter.userId={$in:ids};}const rows=await Bonus.find(filter).sort({createdAt:-1}).limit(500).lean();res.json({success:true,bonuses:rows});}
- catch(e){console.error("admin bonuses",e);res.status(500).json({success:false,message:"Unable to load bonuses"});}
+ try{
+  await Bonus.updateMany({status:"active",expiresAt:{$lte:new Date()},claimedAt:null},{$set:{status:"expired"}});
+  const ids=await User.find(adminUserScopeFilter(req)).distinct("_id");
+  const rows=await Bonus.find({userId:{$in:ids}}).sort({createdAt:-1}).limit(500).lean();
+  res.json({success:true,bonuses:rows.map(b=>({...b,amountUSD:Number(b.amountUSD??b.amountUSDT??0)}))});
+ }catch(e){console.error("admin bonuses",e);res.status(500).json({success:false,message:"Unable to load bonuses"});}
 });
 app.post("/api/admin/bonuses",auth,admin,async(req,res)=>{
  try{
   const title=String(req.body?.title||"Bonus").trim().slice(0,120);
   const message=String(req.body?.message||"").trim().slice(0,2000);
-  const amount=Number(req.body?.amountUSDT);
+  const amount=Number(req.body?.amountUSD);
   const expiresAt=new Date(req.body?.expiresAt);
   const target=String(req.body?.target||"all");
-  if(!Number.isFinite(amount)||amount<=0||amount>1000000)return res.status(400).json({success:false,message:"Enter a valid bonus amount in USDT"});
+  const ids=Array.isArray(req.body?.userIds)?req.body.userIds.map(String).filter(mongoose.isValidObjectId):[];
+  if(!Number.isFinite(amount)||amount<=0||amount>1000000)return res.status(400).json({success:false,message:"Enter a valid bonus amount in USD"});
   if(!Number.isFinite(expiresAt.getTime())||expiresAt<=new Date())return res.status(400).json({success:false,message:"Expiry must be a future date and time"});
-  let users;
-  if(target==="all"){const filter={role:"user"};if(req.auth?.adminType!=="superadmin")filter.ownerAdminId=String(req.auth.id);users=await User.find(filter).select("_id").lean();}
-  else{
-   const ids=Array.isArray(req.body?.userIds)?req.body.userIds.map(String).filter(mongoose.isValidObjectId):[];
-   if(!ids.length)return res.status(400).json({success:false,message:"Select at least one user"});
-   const filter={_id:{$in:ids},role:"user"};if(req.auth?.adminType!=="superadmin")filter.ownerAdminId=String(req.auth.id);users=await User.find(filter).select("_id").lean();
-  }
+  if(target!=="all"&&!ids.length)return res.status(400).json({success:false,message:"Select at least one user"});
+  const users=await User.find(adminTargetUserFilter(req,target,ids)).select("_id").lean();
   if(!users.length)return res.status(400).json({success:false,message:"No eligible users found"});
-  const docs=users.map(u=>({userId:u._id,createdBy:String(req.auth?.id||"admin"),title,message,amountUSDT:Number(amount.toFixed(2)),expiresAt,status:"active"}));
+  const rounded=Number(amount.toFixed(2));
+  const docs=users.map(u=>({userId:u._id,createdBy:String(req.auth?.username||req.auth?.id||"admin"),title,message,amountUSD:rounded,amountUSDT:rounded,expiresAt,status:"active"}));
   const created=await Bonus.insertMany(docs);
-  await Notification.insertMany(users.map(u=>({userId:u._id,type:"bonus_reward",title,text:message||"A cash bonus is available. Open Notifications to claim it.",metadata:{bonusId:String(created.find(x=>String(x.userId)===String(u._id))._id),amountUSDT:Number(amount.toFixed(2)),expiresAt}})));
-  res.json({success:true,count:created.length});
+  const byUser=new Map(created.map(x=>[String(x.userId),x]));
+  await Notification.insertMany(users.map(u=>({userId:u._id,type:"bonus_reward",title,text:message||"A cash bonus is available. Open Notifications to claim it.",metadata:{source:"sweet-admin",bonusId:String(byUser.get(String(u._id))._id),amountUSD:rounded,expiresAt}})));
+  res.json({success:true,count:created.length,amountUSD:rounded});
  }catch(e){console.error("create bonuses",e);res.status(500).json({success:false,message:"Unable to create bonuses"});}
 });
 app.get("/api/me/bonuses",auth,async(req,res)=>{
@@ -2012,11 +2037,11 @@ app.post("/api/me/bonuses/:id/claim",auth,async(req,res)=>{
    if(!claimed.modifiedCount)throw Object.assign(new Error("Bonus is no longer available"),{status:409});
    const user=await User.findById(req.auth.id).session(session);
    if(!user)throw Object.assign(new Error("User not found"),{status:404});
-   const wallet=walletMap(user),amount=Number(bonus.amountUSDT);
+   const wallet=walletMap(user),amount=Number(bonus.amountUSD??bonus.amountUSDT??0);
    setWalletBalance(user,"USDT",Number((Number(wallet.USDT||0)+amount).toFixed(2)));
    syncLegacyBalance(user);await user.save({session});
-   await Transaction.create([{userId:user._id,type:"bonus",amount,currency:"USDT",convertedAmountUSDT:amount,status:"approved",note:"Bonus claimed: "+bonus.title,reviewedAt:now}],{session});
-   result={amountUSDT:amount,bonusId:String(bonus._id),user:publicUser(user)};
+   await Transaction.create([{userId:user._id,type:"bonus",amount,currency:"USD",convertedAmountUSDT:amount,status:"approved",note:"USD cash bonus claimed: "+bonus.title,reviewedAt:now}],{session});
+   result={amountUSD:amount,bonusId:String(bonus._id),user:publicUser(user)};
   });
   res.json({success:true,...result});
  }catch(e){console.error("claim bonus",e);res.status(e.status||500).json({success:false,message:e.message||"Unable to claim bonus"});}
