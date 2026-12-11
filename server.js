@@ -1287,13 +1287,15 @@ app.get("/api/me",auth,async(req,res)=>{
 });
 
 app.get("/api/me/avatar",auth,async(req,res)=>{
+  res.set("Cache-Control","private, no-store, no-cache, must-revalidate");
+  res.set("Pragma","no-cache");
   try{
     const user=await User.findById(req.auth.id).select("avatarUrl").lean();
     if(!user)return res.status(404).json({success:false,message:"User not found"});
     const raw=String(user.avatarUrl||"").trim();
     if(!raw)return res.set("Cache-Control","private, no-store").status(404).json({success:false,message:"No profile photo"});
     if(/^https:\/\//i.test(raw)){
-      res.set("Cache-Control","private, max-age=300");
+      res.set("Cache-Control","private, no-store, no-cache, must-revalidate");
       return res.json({success:true,avatarUrl:raw});
     }
     const match=raw.match(/^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i);
