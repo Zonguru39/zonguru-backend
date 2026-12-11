@@ -117,7 +117,7 @@ const UserSchema=new mongoose.Schema({
   spinTickets:{type:Number,default:0,min:0},
   spinHistory:[{spinId:{type:String,required:true},prizeId:{type:String,required:true},label:{type:String,required:true},amount:{type:Number,default:0},creditedUSDT:{type:Number,default:0},claimStatus:{type:String,enum:["unclaimed","claimed"],default:"unclaimed"},createdAt:{type:Date,default:Date.now},claimedAt:{type:Date,default:null}}],
   luckySpinMode:{type:String,enum:["random","no_reward","usd10","usd50","usd1000","iphone18promax","five_tickets"],default:"random"},
-  avatarUrl:{type:String,default:""},
+  avatarUrl:{type:String,default:"",trim:true},
   ownerAdminId:{type:String,default:null,index:true},
   ownerAdminUsername:{type:String,default:""},
   inviteCodeUsed:{type:String,default:""},
@@ -676,6 +676,7 @@ app.post("/api/auth/register",async(req,res)=>{
 
     const user=await User.create({
       username,email,phone,dateOfBirth,emailVerified:true,passwordHash:hashPassword(password),
+      avatarUrl:"", // New accounts never inherit or receive a default profile photo.
       referralCode,
       referredBy:referrer?.referralCode||null,
       ownerAdminId,ownerAdminUsername,
@@ -1203,7 +1204,7 @@ app.get("/api/me/vip-channel/media/:id/image",auth,vipChannelMediaAccess,async(r
      const buffer=Buffer.from(match[2],"base64");
      res.set("Content-Type",match[1].toLowerCase());
      res.set("Content-Length",String(buffer.length));
-     res.set("Cache-Control","private, max-age=300");
+     res.set("Cache-Control","private, no-store");
      res.send(buffer);
    }catch(e){console.error("VIP Channel image delivery",e);res.status(500).json({success:false,message:"Unable to load VIP Channel image"});}
  });
@@ -1290,7 +1291,7 @@ app.get("/api/me/avatar",auth,async(req,res)=>{
     const user=await User.findById(req.auth.id).select("avatarUrl").lean();
     if(!user)return res.status(404).json({success:false,message:"User not found"});
     const raw=String(user.avatarUrl||"").trim();
-    if(!raw)return res.status(404).json({success:false,message:"No profile photo"});
+    if(!raw)return res.set("Cache-Control","private, no-store").status(404).json({success:false,message:"No profile photo"});
     if(/^https:\/\//i.test(raw)){
       res.set("Cache-Control","private, max-age=300");
       return res.json({success:true,avatarUrl:raw});
