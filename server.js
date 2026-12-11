@@ -232,6 +232,7 @@ const BonusSchema=new mongoose.Schema({
  title:{type:String,default:"Bonus"},
  message:{type:String,default:""},
  amountUSD:{type:Number,default:null,min:0.01},
+ currency:{type:String,enum:['USD'],default:'USD'},
  amountUSDT:{type:Number,default:null,min:0.01},
  expiresAt:{type:Date,required:true,index:true},
  status:{type:String,enum:["active","claimed","expired"],default:"active",index:true},
@@ -2005,7 +2006,7 @@ app.post("/api/admin/bonuses",auth,admin,async(req,res)=>{
   const users=await User.find(adminTargetUserFilter(req,target,ids)).select("_id").lean();
   if(!users.length)return res.status(400).json({success:false,message:"No eligible users found"});
   const rounded=Number(amount.toFixed(2));
-  const docs=users.map(u=>({userId:u._id,createdBy:String(req.auth?.username||req.auth?.id||"admin"),title,message,amountUSD:rounded,amountUSDT:rounded,expiresAt,status:"active"}));
+  const docs=users.map(u=>({userId:u._id,createdBy:String(req.auth?.username||req.auth?.id||"admin"),title,message,amountUSD:rounded,currency:"USD",amountUSDT:rounded,expiresAt,status:"active"}));
   const created=await Bonus.insertMany(docs);
   const byUser=new Map(created.map(x=>[String(x.userId),x]));
   await Notification.insertMany(users.map(u=>({userId:u._id,type:"bonus_reward",title,text:message||"A cash bonus is available. Open Notifications to claim it.",metadata:{source:"sweet-admin",bonusId:String(byUser.get(String(u._id))._id),amountUSD:rounded,expiresAt}})));
