@@ -1019,7 +1019,7 @@ async function vipChannelMediaAccess(req,res,next){
 
 function guestSupportAuth(req,res,next){
   try{
-    const raw=String(req.headers.authorization||"").replace(/^Bearer\\s+/i,"");
+    const raw=String(req.headers.authorization||"").replace(/^Bearer\s+/i,"");
     if(!raw)return res.status(401).json({success:false,message:"Guest session required"});
     const payload=jwt.verify(raw,JWT_SECRET);
     if(payload.role!=="vip_channel_guest"||!payload.id)return res.status(401).json({success:false,message:"Invalid guest session"});
