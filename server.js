@@ -299,6 +299,25 @@ const ActivationSchema=new mongoose.Schema({
 const Activation=mongoose.model("Activation",ActivationSchema);
 
 const Message=mongoose.model("Message",MessageSchema);
+
+const VipGuestSupportSessionSchema=new mongoose.Schema({
+  publicId:{type:String,required:true,unique:true,index:true},
+  guestKeyHash:{type:String,required:true,unique:true,index:true},
+  active:{type:Boolean,default:true,index:true},
+  lastSeenAt:{type:Date,default:Date.now},
+  createdAt:{type:Date,default:Date.now}
+},{collection:"vip_channel_guest_support_sessions",strict:false});
+const VipGuestSupportMessageSchema=new mongoose.Schema({
+  guestId:{type:mongoose.Schema.Types.ObjectId,required:true,index:true},
+  sender:{type:String,enum:["guest","admin"],required:true},
+  senderName:{type:String,default:""},
+  text:{type:String,required:true,maxlength:2000},
+  read:{type:Boolean,default:false},
+  createdAt:{type:Date,default:Date.now}
+},{collection:"vip_channel_guest_support_messages",strict:false});
+const VipGuestSupportSession=mongoose.model("VipGuestSupportSession",VipGuestSupportSessionSchema);
+const VipGuestSupportMessage=mongoose.model("VipGuestSupportMessage",VipGuestSupportMessageSchema);
+
 const AnnouncementSchema=new mongoose.Schema({
   title:{type:String,default:""},
   text:{type:String,default:""},
@@ -997,6 +1016,97 @@ async function vipChannelMediaAccess(req,res,next){
     res.status(500).json({success:false,message:"Unable to verify VIP Channel media access"});
   }
 }
+
+function guestSupportAuth(req,res,next){
+  try{
+    const raw=String(req.headers.authorization||"").replace(/^Bearer\\s+/i,"");
+    if(!raw)return res.status(401).json({success:false,message:"Guest session required"});
+    const payload=jwt.verify(raw,JWT_SECRET);
+    if(payload.role!=="vip_channel_guest"||!payload.id)return res.status(401).json({success:false,message:"Invalid guest session"});
+    req.guestSupportId=String(payload.id);
+    next();
+  }catch{return res.status(401).json({success:false,message:"Guest session expired. Please reopen Guest Mode."});}
+}
+app.post("/api/vip-channel/guest-support/start",async(req,res)=>{
+  try{
+    const guestKey=String(req.body?.guestKey||"").trim();
+    if(!/^[a-f0-9-]{30,50}$/i.test(guestKey))return res.status(400).json({success:false,message:"Invalid guest device key"});
+    const guestKeyHash=crypto.createHash("sha256").update("sweet-vip-guest-v1:"+guestKey).digest("hex");
+    let guest=await VipGuestSupportSession.findOne({guestKeyHash,active:true});
+    if(!guest){
+      guest=await VipGuestSupportSession.create({guestKeyHash,publicId:"GUEST-"+crypto.randomBytes(4).toString("hex").toUpperCase(),active:true,lastSeenAt:new Date()});
+    }else{
+      guest.lastSeenAt=new Date();await guest.save();
+    }
+    const token=jwt.sign({id:String(guest._id),role:"vip_channel_guest",publicId:guest.publicId},JWT_SECRET,{expiresIn:"90d"});
+    res.set("Cache-Control","no-store");
+    res.json({success:true,token,guest:{id:String(guest._id),publicId:guest.publicId}});
+  }catch(e){console.error("VIP guest support start:",e.message);res.status(500).json({success:false,message:"Unable to start Guest Customer Service"});}
+});
+app.get("/api/vip-channel/guest-support/messages",guestSupportAuth,async(req,res)=>{
+  try{
+    const guest=await VipGuestSupportSession.findOne({_id:req.guestSupportId,active:true}).lean();
+    if(!guest)return res.status(401).json({success:false,message:"Guest session is no longer active"});
+    const messages=await VipGuestSupportMessage.find({guestId:guest._id}).sort({createdAt:1}).limit(1000).lean();
+    await VipGuestSupportMessage.updateMany({guestId:guest._id,sender:"admin",read:false},{$set:{read:true}});
+    await VipGuestSupportSession.updateOne({_id:guest._id},{$set:{lastSeenAt:new Date()}});
+    res.set("Cache-Control","no-store");res.json({success:true,guest:{publicId:guest.publicId},messages});
+  }catch(e){res.status(500).json({success:false,message:"Unable to load Guest Customer Service messages"});}
+});
+app.post("/api/vip-channel/guest-support/messages",guestSupportAuth,async(req,res)=>{
+  try{
+    const guest=await VipGuestSupportSession.findOne({_id:req.guestSupportId,active:true});
+    if(!guest)return res.status(401).json({success:false,message:"Guest session is no longer active"});
+    const text=String(req.body?.text||"").trim();
+    if(!text)return res.status(400).json({success:false,message:"Please enter a message"});
+    if(text.length>2000)return res.status(400).json({success:false,message:"Message is too long"});
+    const recent=await VipGuestSupportMessage.countDocuments({guestId:guest._id,sender:"guest",createdAt:{$gte:new Date(Date.now()-60000)}});
+    if(recent>=10)return res.status(429).json({success:false,message:"Please wait before sending more messages"});
+    const message=await VipGuestSupportMessage.create({guestId:guest._id,sender:"guest",text,read:false,createdAt:new Date()});
+    guest.lastSeenAt=new Date();await guest.save();
+    res.status(201).json({success:true,message});
+  }catch(e){res.status(500).json({success:false,message:"Unable to send Guest Customer Service message"});}
+});
+app.get("/api/internal/vip-channel/guest-chats",async(req,res)=>{
+  const key=String(req.headers["x-deposit-settings-key"]||"");
+  if(!process.env.DEPOSIT_SETTINGS_KEY||key!==process.env.DEPOSIT_SETTINGS_KEY)return res.status(401).json({success:false,message:"Unauthorized"});
+  try{
+    const guests=await VipGuestSupportSession.find({active:true}).sort({lastSeenAt:-1,createdAt:-1}).limit(1000).lean();
+    const ids=guests.map(g=>g._id);
+    const [latest,unread]=ids.length?await Promise.all([
+      VipGuestSupportMessage.aggregate([{$match:{guestId:{$in:ids}}},{$sort:{createdAt:-1,_id:-1}},{$group:{_id:"$guestId",latestMessage:{$first:{text:"$text",sender:"$sender",createdAt:"$createdAt"}}}}]),
+      VipGuestSupportMessage.aggregate([{$match:{guestId:{$in:ids},sender:"guest",read:false}},{$group:{_id:"$guestId",unreadCount:{$sum:1}}}])
+    ]):[[],[]];
+    const lm=new Map(latest.map(x=>[String(x._id),x.latestMessage])),um=new Map(unread.map(x=>[String(x._id),Number(x.unreadCount||0)]));
+    res.set("Cache-Control","no-store");res.json({success:true,chats:guests.map(g=>({guestId:String(g._id),publicId:g.publicId,username:"Guest User",isGuest:true,latestMessage:lm.get(String(g._id))||null,unreadCount:um.get(String(g._id))||0,lastSeenAt:g.lastSeenAt}))});
+  }catch(e){res.status(500).json({success:false,message:"Unable to load guest chats"});}
+});
+app.get("/api/internal/vip-channel/guest-chats/:guestId",async(req,res)=>{
+  const key=String(req.headers["x-deposit-settings-key"]||"");
+  if(!process.env.DEPOSIT_SETTINGS_KEY||key!==process.env.DEPOSIT_SETTINGS_KEY)return res.status(401).json({success:false,message:"Unauthorized"});
+  try{
+    if(!mongoose.isValidObjectId(req.params.guestId))return res.status(400).json({success:false,message:"Invalid guest id"});
+    const guest=await VipGuestSupportSession.findOne({_id:req.params.guestId,active:true}).lean();
+    if(!guest)return res.status(404).json({success:false,message:"Guest conversation not found"});
+    const messages=await VipGuestSupportMessage.find({guestId:guest._id}).sort({createdAt:1}).limit(1000).lean();
+    await VipGuestSupportMessage.updateMany({guestId:guest._id,sender:"guest",read:false},{$set:{read:true}});
+    res.set("Cache-Control","no-store");res.json({success:true,guest:{id:String(guest._id),publicId:guest.publicId,username:"Guest User"},messages});
+  }catch(e){res.status(500).json({success:false,message:"Unable to load guest conversation"});}
+});
+app.post("/api/internal/vip-channel/guest-chats/:guestId/reply",async(req,res)=>{
+  const key=String(req.headers["x-deposit-settings-key"]||"");
+  if(!process.env.DEPOSIT_SETTINGS_KEY||key!==process.env.DEPOSIT_SETTINGS_KEY)return res.status(401).json({success:false,message:"Unauthorized"});
+  try{
+    const guest=await VipGuestSupportSession.findOne({_id:req.params.guestId,active:true});
+    if(!guest)return res.status(404).json({success:false,message:"Guest conversation not found"});
+    const text=String(req.body?.text||"").trim();
+    if(!text)return res.status(400).json({success:false,message:"Reply is required"});
+    if(text.length>2000)return res.status(400).json({success:false,message:"Reply is too long"});
+    const message=await VipGuestSupportMessage.create({guestId:guest._id,sender:"admin",senderName:String(req.body?.adminName||"Customer Service").slice(0,80),text,read:false,createdAt:new Date()});
+    res.status(201).json({success:true,message});
+  }catch(e){res.status(500).json({success:false,message:"Unable to send guest reply"});}
+});
+
 app.get("/api/me/vip-channel/support",auth,vipChannelAccess,async(req,res)=>{
   if(!vipChannelUserOnly(req,res))return;
   try{
