@@ -118,6 +118,7 @@ const UserSchema=new mongoose.Schema({
   spinHistory:[{spinId:{type:String,required:true},prizeId:{type:String,required:true},label:{type:String,required:true},amount:{type:Number,default:0},creditedUSDT:{type:Number,default:0},claimStatus:{type:String,enum:["unclaimed","claimed"],default:"unclaimed"},createdAt:{type:Date,default:Date.now},claimedAt:{type:Date,default:null}}],
   luckySpinMode:{type:String,enum:["random","no_reward","usd10","usd50","usd1000","iphone18promax","five_tickets"],default:"random"},
   avatarUrl:{type:String,default:"",trim:true},
+  lastSeenAt:{type:Date,default:null,index:true},
   ownerAdminId:{type:String,default:null,index:true},
   ownerAdminUsername:{type:String,default:""},
   inviteCodeUsed:{type:String,default:""},
@@ -275,7 +276,7 @@ const MessageSchema=new mongoose.Schema({
   userId:mongoose.Schema.Types.ObjectId,subject:String,text:String,
   image:{type:String,default:""},
   sender:{type:String,default:"system"},
-  read:{type:Boolean,default:false},createdAt:{type:Date,default:Date.now}
+  read:{type:Boolean,default:false},readAt:{type:Date,default:null},createdAt:{type:Date,default:Date.now}
 });
 
 const User=mongoose.model("User",UserSchema);
@@ -2268,21 +2269,25 @@ app.post("/api/messages/:id/read",auth,async(req,res)=>{
   res.json({success:true});
 });
 
+app.post("/api/me/presence",auth,vipChannelAccess,async(req,res)=>{
+  try{
+    const now=new Date();
+    await User.updateOne({_id:req.auth.id,role:"user"},{$set:{lastSeenAt:now}});
+    res.set("Cache-Control","no-store");
+    res.json({success:true,lastSeenAt:now});
+  }catch(e){
+    console.error("VIP Channel presence heartbeat",e.message);
+    res.status(500).json({success:false,message:"Unable to update online status"});
+  }
+});
+
 app.get("/api/chat",auth,async(req,res)=>{
   try{
-    const messages=await Message.find({
-      userId:req.auth.id,
-      $or:[
-        {subject:"Customer Service"},
-        {sender:"admin"},
-        {sender:"user"}
-      ]
-    }).sort({createdAt:1});
-    const unread=messages.filter(m=>m.sender==="admin" && !m.read).length;
-    await Message.updateMany(
-      {userId:req.auth.id,sender:"admin",read:false},
-      {$set:{read:true}}
-    );
+    const filter={userId:req.auth.id,$or:[{subject:"Customer Service"},{sender:"admin"},{sender:"user"}]};
+    const unread=await Message.countDocuments({userId:req.auth.id,sender:"admin",read:false});
+    await Message.updateMany({userId:req.auth.id,sender:"admin",read:false},{$set:{read:true,readAt:new Date()}});
+    const messages=await Message.find(filter).sort({createdAt:1}).lean();
+    res.set("Cache-Control","no-store");
     res.json({success:true,messages,unread});
   }catch(e){
     console.error("chat load",e);
