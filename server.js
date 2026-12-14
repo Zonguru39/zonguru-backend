@@ -372,6 +372,26 @@ const PlatformSettingSchema=new mongoose.Schema({
 },{collection:"platform_settings"});
 const PlatformSetting=mongoose.model("PlatformSetting",PlatformSettingSchema);
 
+const VipChannelControlAuditSchema=new mongoose.Schema({
+  actor:{type:String,default:"main-admin",maxlength:100},
+  changes:{type:mongoose.Schema.Types.Mixed,default:{}},
+  ip:{type:String,default:"unknown",maxlength:64},
+  createdAt:{type:Date,default:Date.now,index:true}
+},{collection:"vip_channel_control_audit",strict:true});
+const VipChannelControlAudit=mongoose.model("VipChannelControlAudit",VipChannelControlAuditSchema);
+const VIP_CHANNEL_CONTROL_DEFAULTS=Object.freeze({maintenanceEnabled:false,registrationEnabled:true,loginEnabled:true});
+async function getVipChannelControlSettings(){
+  const row=await PlatformSetting.findOne({key:"vip_channel_control"}).lean();
+  const value=row&&row.value&&typeof row.value==="object"?row.value:{};
+  return {
+    maintenanceEnabled:value.maintenanceEnabled===true,
+    registrationEnabled:value.registrationEnabled!==false,
+    loginEnabled:value.loginEnabled!==false,
+    updatedAt:row?.updatedAt||null
+  };
+}
+
+
 const VipChannelMediaSchema=new mongoose.Schema({
   type:{type:String,enum:["banner","entry","gallery","hot","video"],required:true,index:true},
   title:{type:String,default:"",maxlength:120},
@@ -593,6 +613,58 @@ app.delete("/api/internal/vip-channel/media/:id",async(req,res)=>{
 });
 
 
+
+/* Sweet VIP Channel global controls. Main-admin-only; legacy Zonguru settings are untouched. */
+app.get("/api/admin/vip-channel/control-settings",auth,async(req,res)=>{
+  if(req.auth?.adminType!=="superadmin")return res.status(403).json({success:false,message:"Main admin only"});
+  try{
+    const settings=await getVipChannelControlSettings();
+    res.set("Cache-Control","no-store");
+    res.json({success:true,settings});
+  }catch(error){
+    console.error("VIP Channel control settings read:",error.message);
+    res.status(500).json({success:false,message:"Unable to load VIP Channel controls"});
+  }
+});
+app.put("/api/admin/vip-channel/control-settings",auth,async(req,res)=>{
+  if(req.auth?.adminType!=="superadmin")return res.status(403).json({success:false,message:"Main admin only"});
+  try{
+    const body=req.body||{},allowed=["maintenanceEnabled","registrationEnabled","loginEnabled"];
+    const changes={};
+    for(const key of allowed){
+      if(Object.prototype.hasOwnProperty.call(body,key)){
+        if(typeof body[key]!=="boolean")return res.status(400).json({success:false,message:key+" must be true or false"});
+        changes[key]=body[key];
+      }
+    }
+    if(!Object.keys(changes).length)return res.status(400).json({success:false,message:"No supported control settings were provided"});
+    const current=await getVipChannelControlSettings();
+    const next={maintenanceEnabled:current.maintenanceEnabled,registrationEnabled:current.registrationEnabled,loginEnabled:current.loginEnabled,...changes};
+    const updatedAt=new Date();
+    await PlatformSetting.findOneAndUpdate({key:"vip_channel_control"},{$set:{value:next,updatedAt}},{upsert:true,new:true,setDefaultsOnInsert:true});
+    const forwarded=String(req.headers["x-forwarded-for"]||"").split(",")[0].trim();
+    const ip=(forwarded||String(req.ip||"unknown")).replace(/^::ffff:/,"").slice(0,64);
+    await VipChannelControlAudit.create({actor:String(req.auth.username||"main-admin").slice(0,100),changes,ip,createdAt:updatedAt});
+    res.set("Cache-Control","no-store");
+    res.json({success:true,settings:{...next,updatedAt},message:"Sweet VIP Channel controls updated"});
+  }catch(error){
+    console.error("VIP Channel control settings update:",error.message);
+    res.status(500).json({success:false,message:"Unable to update VIP Channel controls"});
+  }
+});
+app.get("/api/admin/vip-channel/control-audit",auth,async(req,res)=>{
+  if(req.auth?.adminType!=="superadmin")return res.status(403).json({success:false,message:"Main admin only"});
+  try{
+    const limit=Math.min(100,Math.max(1,Number.parseInt(req.query.limit,10)||50));
+    const records=await VipChannelControlAudit.find().sort({createdAt:-1}).limit(limit).lean();
+    res.set("Cache-Control","no-store");
+    res.json({success:true,records});
+  }catch(error){
+    console.error("VIP Channel control audit read:",error.message);
+    res.status(500).json({success:false,message:"Unable to load control audit history"});
+  }
+});
+
 /* Registration: NO email verification and NO Resend */
 app.post("/api/auth/register",async(req,res)=>{
   try{
@@ -603,6 +675,11 @@ app.post("/api/auth/register",async(req,res)=>{
     const password=String(body.password||"");
     const inviteCode=String(body.inviteCode||"").trim().toUpperCase();
     const isVipChannelRegistration=String(body.channel||"").trim().toLowerCase()==="vip-channel";
+    if(isVipChannelRegistration){
+      const control=await getVipChannelControlSettings();
+      if(control.maintenanceEnabled)return res.status(503).json({success:false,maintenance:true,message:"Sweet VIP Channel is temporarily under maintenance. Please try again later."});
+      if(!control.registrationEnabled)return res.status(403).json({success:false,message:"Sweet VIP Channel registration is temporarily disabled"});
+    }
     const deviceId=String(body.deviceId||"").trim().toLowerCase();
     const dobInput=String(body.dateOfBirth||"").trim();
     if(isVipChannelRegistration&&!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(deviceId))return res.status(400).json({success:false,message:"Unable to verify this device. Please refresh the page and try again."});
@@ -818,6 +895,12 @@ app.post("/api/auth/login",async(req,res)=>{
       return res.status(401).json({success:false,message:"Invalid login details or password"});
     }
     console.log("[vip-login] password verified", { elapsedMs:Date.now()-loginStartedAt });
+    if(user.vipChannelOwnerAdminId){
+      const control=await getVipChannelControlSettings();
+      if(control.maintenanceEnabled||!control.loginEnabled){
+        return res.status(503).json({success:false,maintenance:control.maintenanceEnabled,message:control.maintenanceEnabled?"Sweet VIP Channel is temporarily under maintenance. Please try again later.":"Sweet VIP Channel login is temporarily disabled"});
+      }
+    }
 
     if(!user.emailVerified){
       // Email auto-verification is a compatibility update, not part of the
