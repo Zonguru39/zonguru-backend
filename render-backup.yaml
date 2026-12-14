@@ -7,13 +7,18 @@ services:
     repo: https://github.com/Zonguru39/zonguru-backend
     branch: feature/sweet-r2-backup
     buildCommand: npm install
-    startCommand: npm run backup:r2
+    startCommand: npm run backup:r2 && npm run backup:admin:r2
     schedule: "0 */6 * * *"
     envVars:
       - key: MONGO_URL
         fromService:
           type: web
           name: zonguru-vip-staging-backend
+          envVarKey: MONGO_URL
+      - key: ADMIN_MONGO_URL
+        fromService:
+          type: web
+          name: zonguru-vip-staging-admin-api
           envVarKey: MONGO_URL
       - key: R2_ACCOUNT_ID
         value: a1faa493d942ad9448fc09f455278312
