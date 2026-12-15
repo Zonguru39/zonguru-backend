@@ -217,7 +217,9 @@ const ProductSchema=new mongoose.Schema({
   active:{type:Boolean,default:true},
   valueTier:{type:Number,default:3,min:1,max:5}
 });
+function generateNumericRecordId(){return String(crypto.randomInt(100000000000000,999999999999999));}
 const TransactionSchema=new mongoose.Schema({
+  transactionId:{type:String,default:generateNumericRecordId,index:true},
   userId:mongoose.Schema.Types.ObjectId,type:String,amount:Number,
   currency:{type:String,default:"USDT"},
   convertedAmountUSDT:{type:Number,default:null},
@@ -287,6 +289,7 @@ const User=mongoose.model("User",UserSchema);
 const Product=mongoose.model("Product",ProductSchema);
 const Transaction=mongoose.model("Transaction",TransactionSchema);
 const ActivationSchema=new mongoose.Schema({
+ activationId:{type:String,default:generateNumericRecordId,index:true},
  userId:{type:mongoose.Schema.Types.ObjectId,required:true,index:true},
  orderNumber:{type:String,required:true,unique:true,index:true},
  title:{type:String,default:"VIP Channel Activation"},
