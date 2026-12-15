@@ -384,6 +384,7 @@ const VipChannelControlAuditSchema=new mongoose.Schema({
 },{collection:"vip_channel_control_audit",strict:true});
 const VipChannelControlAudit=mongoose.model("VipChannelControlAudit",VipChannelControlAuditSchema);
 const VIP_CHANNEL_CONTROL_DEFAULTS=Object.freeze({maintenanceEnabled:false,registrationEnabled:true,loginEnabled:true});
+app.get("/api/public/customer-service-profile",async(req,res)=>{try{const row=await PlatformSetting.findOne({key:"vip_channel_control"}).lean();const value=row&&row.value&&typeof row.value==="object"?row.value:{};res.set("Cache-Control","no-store");return res.json({success:true,name:"Sweet Customer Service",photo:value.customerServicePhoto||""})}catch(error){console.error("Customer service profile read:",error.message);return res.status(500).json({success:false,message:"Unable to load customer service profile"})}});
 async function getVipChannelControlSettings(){
   const row=await PlatformSetting.findOne({key:"vip_channel_control"}).lean();
   const value=row&&row.value&&typeof row.value==="object"?row.value:{};
@@ -392,6 +393,7 @@ async function getVipChannelControlSettings(){
     registrationEnabled:value.registrationEnabled!==false,
     loginEnabled:value.loginEnabled!==false,
     autoReplyEnabled:value.autoReplyEnabled!==false,
+    customerServicePhoto:value.customerServicePhoto||"",
     updatedAt:row?.updatedAt||null
   };
 }
@@ -634,12 +636,11 @@ app.get("/api/admin/vip-channel/control-settings",auth,async(req,res)=>{
 app.put("/api/admin/vip-channel/control-settings",auth,async(req,res)=>{
   if(req.auth?.adminType!=="superadmin")return res.status(403).json({success:false,message:"Main admin only"});
   try{
-    const body=req.body||{},allowed=["maintenanceEnabled","registrationEnabled","loginEnabled","autoReplyEnabled"];
+    const body=req.body||{},allowed=["maintenanceEnabled","registrationEnabled","loginEnabled","autoReplyEnabled","customerServicePhoto"];
     const changes={};
     for(const key of allowed){
       if(Object.prototype.hasOwnProperty.call(body,key)){
-        if(typeof body[key]!=="boolean")return res.status(400).json({success:false,message:key+" must be true or false"});
-        changes[key]=body[key];
+        if(key==="customerServicePhoto"){const photo=String(body[key]||"");if(photo&&(!/^data:image\/(jpeg|png|webp);base64,/.test(photo)||photo.length>1500000))return res.status(400).json({success:false,message:"Profile photo must be a JPEG, PNG or WebP image under 1 MB"});changes[key]=photo}else{if(typeof body[key]!=="boolean")return res.status(400).json({success:false,message:key+" must be true or false"});changes[key]=body[key]}
       }
     }
     if(!Object.keys(changes).length)return res.status(400).json({success:false,message:"No supported control settings were provided"});
