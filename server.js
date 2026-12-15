@@ -217,7 +217,7 @@ const ProductSchema=new mongoose.Schema({
   active:{type:Boolean,default:true},
   valueTier:{type:Number,default:3,min:1,max:5}
 });
-function generateNumericRecordId(){return String(crypto.randomInt(100000000000000,999999999999999));}
+function generateNumericRecordId(){return String(100000000000000n+(BigInt('0x'+crypto.randomBytes(7).toString('hex'))%900000000000000n));}
 const TransactionSchema=new mongoose.Schema({
   transactionId:{type:String,default:generateNumericRecordId,index:true},
   userId:mongoose.Schema.Types.ObjectId,type:String,amount:Number,
