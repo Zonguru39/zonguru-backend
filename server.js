@@ -1406,7 +1406,7 @@ app.get("/api/me/vip-channel/media/:id/image",auth,vipChannelMediaAccess,async(r
      const buffer=Buffer.from(match[2],"base64");
      res.set("Content-Type",match[1].toLowerCase());
      res.set("Content-Length",String(buffer.length));
-     res.set("Cache-Control","private, no-store");
+     res.set("Cache-Control","private, max-age=300");
      res.send(buffer);
    }catch(e){console.error("VIP Channel image delivery",e);res.status(500).json({success:false,message:"Unable to load VIP Channel image"});}
  });
