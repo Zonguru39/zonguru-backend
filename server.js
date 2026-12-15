@@ -275,6 +275,7 @@ async function recordAdminActivity(eventType,user,req){
 const MessageSchema=new mongoose.Schema({
   userId:mongoose.Schema.Types.ObjectId,subject:String,text:String,
   image:{type:String,default:""},
+  quickSupport:{type:Boolean,default:false},
   sender:{type:String,default:"system"},
   senderName:{type:String,default:""},
   read:{type:Boolean,default:false},
@@ -390,6 +391,7 @@ async function getVipChannelControlSettings(){
     maintenanceEnabled:value.maintenanceEnabled===true,
     registrationEnabled:value.registrationEnabled!==false,
     loginEnabled:value.loginEnabled!==false,
+    autoReplyEnabled:value.autoReplyEnabled!==false,
     updatedAt:row?.updatedAt||null
   };
 }
@@ -632,7 +634,7 @@ app.get("/api/admin/vip-channel/control-settings",auth,async(req,res)=>{
 app.put("/api/admin/vip-channel/control-settings",auth,async(req,res)=>{
   if(req.auth?.adminType!=="superadmin")return res.status(403).json({success:false,message:"Main admin only"});
   try{
-    const body=req.body||{},allowed=["maintenanceEnabled","registrationEnabled","loginEnabled"];
+    const body=req.body||{},allowed=["maintenanceEnabled","registrationEnabled","loginEnabled","autoReplyEnabled"];
     const changes={};
     for(const key of allowed){
       if(Object.prototype.hasOwnProperty.call(body,key)){
@@ -642,7 +644,7 @@ app.put("/api/admin/vip-channel/control-settings",auth,async(req,res)=>{
     }
     if(!Object.keys(changes).length)return res.status(400).json({success:false,message:"No supported control settings were provided"});
     const current=await getVipChannelControlSettings();
-    const next={maintenanceEnabled:current.maintenanceEnabled,registrationEnabled:current.registrationEnabled,loginEnabled:current.loginEnabled,...changes};
+    const next={maintenanceEnabled:current.maintenanceEnabled,registrationEnabled:current.registrationEnabled,loginEnabled:current.loginEnabled,autoReplyEnabled:current.autoReplyEnabled,...changes};
     const updatedAt=new Date();
     await PlatformSetting.findOneAndUpdate({key:"vip_channel_control"},{$set:{value:next,updatedAt}},{upsert:true,new:true,setDefaultsOnInsert:true});
     const forwarded=String(req.headers["x-forwarded-for"]||"").split(",")[0].trim();
@@ -2381,6 +2383,12 @@ app.get("/api/chat",auth,async(req,res)=>{
   }
 });
 
+async function getSweetSupportAutoReplyEnabled(){
+  const row=await PlatformSetting.findOne({key:"vip_channel_control"}).lean();
+  const value=row&&row.value&&typeof row.value==="object"?row.value:{};
+  return value.autoReplyEnabled!==false;
+}
+
 function sweetSupportAutoReply(userText,hasImage=false){
   const text=String(userText||"").toLowerCase();
   let answer="";
@@ -2412,6 +2420,7 @@ app.post("/api/chat/send",auth,async(req,res)=>{
   try{
     const text=String(req.body?.text||"").trim();
     const image=String(req.body?.image||"").trim();
+    const quickSupport=req.body?.quickSupport===true;
     if(!text && !image)return res.status(400).json({success:false,message:"Message or image is required"});
     if(text.length>2000)return res.status(400).json({success:false,message:"Message is too long"});
     if(image && !/^data:image\/(jpeg|jpg|png|webp);base64,/i.test(image))return res.status(400).json({success:false,message:"Invalid image"});
@@ -2421,6 +2430,7 @@ app.post("/api/chat/send",auth,async(req,res)=>{
       subject:"Customer Service",
       text,
       image,
+      quickSupport,
       sender:"user",
       read:true,
       readByAdmins:[],
@@ -2428,7 +2438,8 @@ app.post("/api/chat/send",auth,async(req,res)=>{
     });
     let botMessage=null;
     try{
-      botMessage=await Message.create({
+      const autoReplyEnabled=quickSupport?true:await getSweetSupportAutoReplyEnabled();
+      if(autoReplyEnabled)botMessage=await Message.create({
         userId:req.auth.id,
         subject:"Customer Service",
         text:sweetSupportAutoReply(text,!!image),
