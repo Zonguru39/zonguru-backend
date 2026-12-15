@@ -276,7 +276,10 @@ const MessageSchema=new mongoose.Schema({
   userId:mongoose.Schema.Types.ObjectId,subject:String,text:String,
   image:{type:String,default:""},
   sender:{type:String,default:"system"},
-  read:{type:Boolean,default:false},readAt:{type:Date,default:null},createdAt:{type:Date,default:Date.now}
+  senderName:{type:String,default:""},
+  read:{type:Boolean,default:false},
+  readByAdmins:{type:[String],default:[]},
+  readAt:{type:Date,default:null},createdAt:{type:Date,default:Date.now}
 });
 
 const User=mongoose.model("User",UserSchema);
@@ -2378,6 +2381,33 @@ app.get("/api/chat",auth,async(req,res)=>{
   }
 });
 
+function sweetSupportAutoReply(userText,hasImage=false){
+  const text=String(userText||"").toLowerCase();
+  let answer="";
+  if(/\b(agent|human|person|representative|live support)\b/.test(text)){
+    answer="Your request to speak with a customer service agent has been received. Our team will review your message and assist you shortly.";
+  }else if(/\b(deposit|top.?up|add funds|payment|funding)\b/.test(text)){
+    answer="For deposit assistance, please check your Deposit History and review the transaction status. If it is still pending or has failed, please share the transaction reference or a screenshot so our team can investigate. Never share your password or verification codes.";
+  }else if(/\b(withdraw|withdrawal|cash.?out|payout)\b/.test(text)){
+    answer="For withdrawal assistance, please check your Withdrawal History and confirm the current status. If you see an error or the request is delayed, please share the transaction reference and the error message. Never share your password or verification codes.";
+  }else if(/\b(login|log in|sign.?in|password|account|verification|verify)\b/.test(text)){
+    answer="For account assistance, please tell us whether you cannot sign in, verify your account, or update your details, and include the exact error message. For your security, do not send your password or one-time verification codes.";
+  }else if(/\b(vip|level|upgrade|membership)\b/.test(text)){
+    answer="For VIP level assistance, please check the requirements shown in your VIP section and tell us your current level and the requirement you are asking about. Our team can review your account details.";
+  }else if(/\b(commission|profit|earning|income|rate)\b/.test(text)){
+    answer="For commission assistance, please check your order or task history and share the related reference, expected amount, and credited amount. Our team can review the calculation.";
+  }else if(/\b(order|task|product|activation|complete)\b/.test(text)){
+    answer="For order or task assistance, please open your Order History and check the current status. Share the order reference and any error message so our team can investigate.";
+  }else if(/\b(hello|hi|hey|good morning|good afternoon|good evening)\b/.test(text)){
+    answer="Hello! Thank you for contacting Sweet Customer Support. Please describe the issue you need help with, and I will guide you to the right support information.";
+  }else if(hasImage){
+    answer="Thank you for sharing the image. Our customer service team will review it. If possible, please also describe the issue and include the related transaction or order reference.";
+  }else{
+    answer="Thank you for contacting Sweet Customer Support. I can help with deposits, withdrawals, account access, VIP levels, commissions, and orders. Please share a few more details about the issue so we can guide you.";
+  }
+  return answer+" Our customer service team will contact you as soon as possible.";
+}
+
 app.post("/api/chat/send",auth,async(req,res)=>{
   try{
     const text=String(req.body?.text||"").trim();
@@ -2393,9 +2423,25 @@ app.post("/api/chat/send",auth,async(req,res)=>{
       image,
       sender:"user",
       read:true,
+      readByAdmins:[],
       createdAt:new Date()
     });
-    res.json({success:true,message});
+    let botMessage=null;
+    try{
+      botMessage=await Message.create({
+        userId:req.auth.id,
+        subject:"Customer Service",
+        text:sweetSupportAutoReply(text,!!image),
+        sender:"bot",
+        senderName:"Sweet Support Assistant",
+        read:true,
+        readByAdmins:[],
+        createdAt:new Date()
+      });
+    }catch(botError){
+      console.error("Sweet support auto reply failed:",botError.message);
+    }
+    res.json({success:true,message,botMessage});
   }catch(e){
     console.error("chat send",e);
     res.status(500).json({success:false,message:"Unable to send message"});
