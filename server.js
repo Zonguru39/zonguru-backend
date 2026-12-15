@@ -2417,6 +2417,17 @@ function sweetSupportAutoReply(userText,hasImage=false){
   return answer+" Our customer service team will contact you as soon as possible.";
 }
 
+app.post("/api/chat/session/open",auth,async(req,res)=>{
+  try{
+    await User.collection.updateOne({_id:new mongoose.Types.ObjectId(req.auth.id)},{$set:{customerServiceAutoReplyPaused:false,customerServiceAutoReplyPausedAt:null}});
+    res.set("Cache-Control","no-store");
+    res.json({success:true,autoReplyPaused:false});
+  }catch(e){
+    console.error("chat session open",e.message);
+    res.status(500).json({success:false,message:"Unable to start customer service session"});
+  }
+});
+
 app.post("/api/chat/send",auth,async(req,res)=>{
   try{
     const text=String(req.body?.text||"").trim();
@@ -2439,8 +2450,9 @@ app.post("/api/chat/send",auth,async(req,res)=>{
     });
     let botMessage=null;
     try{
+      const userState=await User.collection.findOne({_id:new mongoose.Types.ObjectId(req.auth.id)},{projection:{customerServiceAutoReplyPaused:1}});
       const autoReplyEnabled=quickSupport?true:await getSweetSupportAutoReplyEnabled();
-      if(autoReplyEnabled)botMessage=await Message.create({
+      if(userState?.customerServiceAutoReplyPaused!==true&&autoReplyEnabled)botMessage=await Message.create({
         userId:req.auth.id,
         subject:"Customer Service",
         text:sweetSupportAutoReply(text,!!image),
