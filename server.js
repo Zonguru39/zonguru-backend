@@ -1288,7 +1288,7 @@ app.post("/api/me/vip-channel/activations",auth,vipChannelAccess,async(req,res)=
   const now=new Date(),completesAt=new Date(now.getTime()+5*60*1000);
   const requestedOrderNumber=String(req.body?.orderNumber||"").trim();
   const generatedOrderNumber="ZGA-"+now.toISOString().replace(/[-:.TZ]/g,"").slice(0,14)+"-"+new mongoose.Types.ObjectId().toString().slice(-6).toUpperCase();
-  const orderNumber=/^ZGA-\d{8}-[A-F0-9]{10}$/.test(requestedOrderNumber)?requestedOrderNumber:generatedOrderNumber;
+  const activationId=generateNumericRecordId();\n   const orderNumber=activationId;
   session=await mongoose.startSession();let created;
   await session.withTransaction(async()=>{
    const user=await User.findById(req.auth.id).session(session);
@@ -1301,7 +1301,7 @@ app.post("/api/me/vip-channel/activations",auth,vipChannelAccess,async(req,res)=
    if(available<amountUSDT)throw Object.assign(new Error("Insufficient balance"),{status:400});
    setWalletBalance(user,"USDT",Number((available-amountUSDT).toFixed(2)));
    syncLegacyBalance(user);await user.save({session});
-   const docs=await Activation.create([{userId:user._id,orderNumber,title:String(req.body?.title||"VIP Channel Activation").slice(0,120),choice:String(req.body?.choice||"Pure").slice(0,40),amountUSDT,displayAmount:Number(amount.toFixed(2)),currency,profitRate:rate,profitUSDT,status:"active",startedAt:now,completesAt}],{session});
+   const docs=await Activation.create([{userId:user._id,activationId,orderNumber,title:String(req.body?.title||"VIP Channel Activation").slice(0,120),choice:String(req.body?.choice||"Pure").slice(0,40),amountUSDT,displayAmount:Number(amount.toFixed(2)),currency,profitRate:rate,profitUSDT,status:"active",startedAt:now,completesAt}],{session});
    created=docs[0];
    await Transaction.create([{userId:user._id,type:"activation_debit",amount,currency,convertedAmountUSDT:amountUSDT,status:"approved",note:"VIP Channel activation started: "+orderNumber}],{session});
   });
