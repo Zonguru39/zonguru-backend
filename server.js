@@ -1306,11 +1306,11 @@ app.post("/api/me/vip-channel/activations",auth,vipChannelAccess,async(req,res)=
     amountUSDT,displayAmount:Number(amount.toFixed(2)),currency,profitRate:rate,
     profitUSDT:Number((amountUSDT*rate/100).toFixed(2)),status:"active",startedAt:now,completesAt
    }));
-   created=await Activation.create(docs,{session});
+   created=await Activation.create(docs,{session,ordered:true});
    await Transaction.create(created.map(activation=>({
     userId:user._id,type:"activation_debit",amount,currency,convertedAmountUSDT:amountUSDT,status:"approved",
     note:"VIP Channel activation started: "+activation.orderNumber+" ("+activation.choice+")"
-   })),{session});
+   })),{session,ordered:true});
   });
   const refreshedUser=await User.findById(req.auth.id).lean();
   res.status(201).json({success:true,activation:created[0],activations:created,balanceUSDT:Number(Number(walletMap(refreshedUser||{}).USDT||0).toFixed(2)),message:"Activation Successful"});
