@@ -545,6 +545,7 @@ function normalizeVipChannelVideoUrl(value){
   if(parsed.protocol!=="https:"||!parsed.hostname||parsed.username||parsed.password||parsed.href.length>2048)return null;
   return parsed.href;
 }
+// Sweet VIP media list route uses metadata-first reads to avoid loading all Base64 images into memory.
 app.get("/api/internal/vip-channel/media",async(req,res)=>{
   if(!authorizeVipChannelMediaBridge(req,res))return;
   let responseStarted=false;
