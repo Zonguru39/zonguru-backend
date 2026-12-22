@@ -1294,8 +1294,7 @@ app.post("/api/me/vip-channel/activations",auth,vipChannelAccess,async(req,res)=
   await session.withTransaction(async()=>{
    const user=await User.findById(req.auth.id).session(session);
    if(!user||user.role!=="user")throw Object.assign(new Error("User not found"),{status:404});
-   const existingActive=await Activation.findOne({userId:user._id,status:"active"}).session(session);
-   if(existingActive)throw Object.assign(new Error("An activation is already in progress"),{status:409});
+   // Allow multiple independent active orders for the same user.
    const wallet=walletMap(user),available=Number(wallet.USDT||0);
    if(available<totalAmountUSDT)throw Object.assign(new Error("Insufficient balance"),{status:400});
    setWalletBalance(user,"USDT",Number((available-totalAmountUSDT).toFixed(2)));
