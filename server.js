@@ -547,11 +547,37 @@ function normalizeVipChannelVideoUrl(value){
 }
 app.get("/api/internal/vip-channel/media",async(req,res)=>{
   if(!authorizeVipChannelMediaBridge(req,res))return;
+  let responseStarted=false;
   try{
-    const items=sortVipChannelMedia(await VipChannelMedia.find({}).lean());
+    // Do not load every Base64 image into memory at once. First fetch only
+    // lightweight metadata, sort it, then stream one image document at a time.
+    const cursor=VipChannelMedia.find({})
+      .select("_id type title caption videoUrl hotProfileSlot hotPhotoOrder sortOrder active createdAt updatedAt")
+      .lean()
+      .cursor({batchSize:100});
+    const metadata=[];
+    try{for await(const item of cursor)metadata.push(item);}
+    finally{await cursor.close().catch(()=>{});}
+    const items=sortVipChannelMedia(metadata);
+    res.status(200);
     res.set("Cache-Control","no-store");
-    res.json({success:true,items:items.map(cleanVipChannelMedia)});
-  }catch(e){console.error("Internal VIP Channel media list:",e.message);res.status(500).json({success:false,message:"Unable to load Sweet VIP Channel content"});}
+    res.set("Content-Type","application/json; charset=utf-8");
+    res.write('{"success":true,"items":[');
+    responseStarted=true;
+    for(let i=0;i<items.length;i++){
+      const meta=items[i];
+      const imageDoc=await VipChannelMedia.findById(meta._id).select("image").lean();
+      const item=cleanVipChannelMedia({...meta,image:imageDoc?.image||""});
+      if(i)res.write(",");
+      res.write(JSON.stringify(item));
+    }
+    res.end("]}");
+  }catch(e){
+    console.error("Internal VIP Channel media list:",e.stack||e.message);
+    if(!responseStarted)return res.status(500).json({success:false,message:"Unable to load Sweet VIP Channel content"});
+    // Keep the streamed response syntactically valid if a later image read fails.
+    res.end("]}");
+  }
 });
 app.post("/api/internal/vip-channel/media",async(req,res)=>{
   if(!authorizeVipChannelMediaBridge(req,res))return;
