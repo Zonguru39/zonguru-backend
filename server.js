@@ -1285,7 +1285,9 @@ app.post("/api/me/vip-channel/activations",auth,vipChannelAccess,async(req,res)=
   if(amountUSDT<minActivationUSDT||amountUSDT>maxActivationUSDT)
     return res.status(400).json({success:false,message:"Activation amount is outside the allowed range",minActivationUSDT,maxActivationUSDT});
   const profitUSDT=Number((amountUSDT*rate/100).toFixed(2));
-  const now=new Date(),completesAt=new Date(now.getTime()+5*60*1000);
+  const durationSeconds=Number(req.body?.durationSeconds??300);
+  if(![60,180,300].includes(durationSeconds))return res.status(400).json({success:false,message:'Invalid activation duration'});
+  const now=new Date(),completesAt=new Date(now.getTime()+durationSeconds*1000);
   const activationId=generateNumericRecordId();
   const orderNumber=activationId;
   session=await mongoose.startSession();let created;
