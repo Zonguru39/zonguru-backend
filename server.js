@@ -1263,51 +1263,57 @@ app.post("/api/me/vip-channel/activations",auth,vipChannelAccess,async(req,res)=
  try{
   const amount=Number(req.body?.amount),currency=normCurrency(req.body?.currency||"USDT");
   if(!Number.isFinite(amount)||amount<=0)return res.status(400).json({success:false,message:"Enter a valid activation amount"});
+  const choices=Array.isArray(req.body?.choices)?req.body.choices:[String(req.body?.choice||"Pure")];
+  const allowedChoices=["Pure","Sexy","Cute","Fetish"];
+  if(!choices.length||choices.length>4||new Set(choices).size!==choices.length||choices.some(choice=>!allowedChoices.includes(choice)))
+   return res.status(400).json({success:false,message:"Choose between 1 and 4 valid activation items"});
   const amountUSDT=Number(convertCurrencyAmount(amount,currency,"USDT").toFixed(2));
   if(!Number.isFinite(amountUSDT)||amountUSDT<=0)return res.status(400).json({success:false,message:"Invalid converted activation amount"});
+  const totalAmountUSDT=Number((amountUSDT*choices.length).toFixed(2));
   const activationOwner=await User.findById(req.auth.id).select("vipChannelOwnerAdminId vipChannelProfitRate").lean();
   if(!activationOwner)return res.status(404).json({success:false,message:"User not found"});
-  let rate=3;
-  let minActivationUSDT=0.01;
-  let maxActivationUSDT=Number.MAX_SAFE_INTEGER;
+  let rate=3,minActivationUSDT=0.01,maxActivationUSDT=Number.MAX_SAFE_INTEGER;
   if(activationOwner.vipChannelOwnerAdminId){
-    const vipAdmin=await VipChannelAdmin.findOne({_id:activationOwner.vipChannelOwnerAdminId,active:true}).lean();
-    if(!vipAdmin)return res.status(403).json({success:false,message:"Your VIP Channel administrator account is inactive"});
-    rate=Number(vipAdmin.profitRate??3);
-    minActivationUSDT=Number(vipAdmin.minActivationUSDT??1);
-    maxActivationUSDT=Number(vipAdmin.maxActivationUSDT??100000);
+   const vipAdmin=await VipChannelAdmin.findOne({_id:activationOwner.vipChannelOwnerAdminId,active:true}).lean();
+   if(!vipAdmin)return res.status(403).json({success:false,message:"Your VIP Channel administrator account is inactive"});
+   rate=Number(vipAdmin.profitRate??3);
+   minActivationUSDT=Number(vipAdmin.minActivationUSDT??1);
+   maxActivationUSDT=Number(vipAdmin.maxActivationUSDT??100000);
   }else{
-    const setting=await PlatformSetting.findOne({key:"vip_channel_activation_profit"}).lean();
-    rate=Number(setting?.value?.rate??3);
+   const setting=await PlatformSetting.findOne({key:"vip_channel_activation_profit"}).lean();
+   rate=Number(setting?.value?.rate??3);
   }
-  if(activationOwner.vipChannelProfitRate!==null && activationOwner.vipChannelProfitRate!==undefined) rate=Number(activationOwner.vipChannelProfitRate);
-   if(!Number.isFinite(rate)||rate<0||rate>100)return res.status(503).json({success:false,message:"Activation profit rate is not configured"});
+  if(activationOwner.vipChannelProfitRate!==null&&activationOwner.vipChannelProfitRate!==undefined)rate=Number(activationOwner.vipChannelProfitRate);
+  if(!Number.isFinite(rate)||rate<0||rate>100)return res.status(503).json({success:false,message:"Activation profit rate is not configured"});
   if(amountUSDT<minActivationUSDT||amountUSDT>maxActivationUSDT)
-    return res.status(400).json({success:false,message:"Activation amount is outside the allowed range",minActivationUSDT,maxActivationUSDT});
-  const profitUSDT=Number((amountUSDT*rate/100).toFixed(2));
+   return res.status(400).json({success:false,message:"Activation amount is outside the allowed range",minActivationUSDT,maxActivationUSDT});
   const durationSeconds=Number(req.body?.durationSeconds??300);
-  if(![60,180,300].includes(durationSeconds))return res.status(400).json({success:false,message:'Invalid activation duration'});
+  if(![60,180,300].includes(durationSeconds))return res.status(400).json({success:false,message:"Invalid activation duration"});
   const now=new Date(),completesAt=new Date(now.getTime()+durationSeconds*1000);
-  const activationId=generateNumericRecordId();
-  const orderNumber=activationId;
-  session=await mongoose.startSession();let created;
+  session=await mongoose.startSession();let created=[];
   await session.withTransaction(async()=>{
    const user=await User.findById(req.auth.id).session(session);
    if(!user||user.role!=="user")throw Object.assign(new Error("User not found"),{status:404});
-   const duplicateOrder=await Activation.findOne({orderNumber}).session(session);
-   if(duplicateOrder)throw Object.assign(new Error("Order number already used. Reopen the activation page."),{status:409});
    const existingActive=await Activation.findOne({userId:user._id,status:"active"}).session(session);
    if(existingActive)throw Object.assign(new Error("An activation is already in progress"),{status:409});
    const wallet=walletMap(user),available=Number(wallet.USDT||0);
-   if(available<amountUSDT)throw Object.assign(new Error("Insufficient balance"),{status:400});
-   setWalletBalance(user,"USDT",Number((available-amountUSDT).toFixed(2)));
+   if(available<totalAmountUSDT)throw Object.assign(new Error("Insufficient balance"),{status:400});
+   setWalletBalance(user,"USDT",Number((available-totalAmountUSDT).toFixed(2)));
    syncLegacyBalance(user);await user.save({session});
-   const docs=await Activation.create([{userId:user._id,activationId,orderNumber,title:String(req.body?.title||"VIP Channel Activation").slice(0,120),choice:String(req.body?.choice||"Pure").slice(0,40),amountUSDT,displayAmount:Number(amount.toFixed(2)),currency,profitRate:rate,profitUSDT,status:"active",startedAt:now,completesAt}],{session});
-   created=docs[0];
-   await Transaction.create([{userId:user._id,type:"activation_debit",amount,currency,convertedAmountUSDT:amountUSDT,status:"approved",note:"VIP Channel activation started: "+orderNumber}],{session});
+   const docs=choices.map(choice=>({
+    userId:user._id,activationId:generateNumericRecordId(),orderNumber:generateNumericRecordId(),
+    title:String(req.body?.title||"VIP Channel Activation").slice(0,120),choice,
+    amountUSDT,displayAmount:Number(amount.toFixed(2)),currency,profitRate:rate,
+    profitUSDT:Number((amountUSDT*rate/100).toFixed(2)),status:"active",startedAt:now,completesAt
+   }));
+   created=await Activation.create(docs,{session});
+   await Transaction.create(created.map(activation=>({
+    userId:user._id,type:"activation_debit",amount,currency,convertedAmountUSDT:amountUSDT,status:"approved",
+    note:"VIP Channel activation started: "+activation.orderNumber+" ("+activation.choice+")"
+   })),{session});
   });
   const refreshedUser=await User.findById(req.auth.id).lean();
-  res.status(201).json({success:true,activation:created,balanceUSDT:Number((Number(walletMap(refreshedUser||{}).USDT||0)).toFixed(2)),message:"Activation Successful"});
+  res.status(201).json({success:true,activation:created[0],activations:created,balanceUSDT:Number(Number(walletMap(refreshedUser||{}).USDT||0).toFixed(2)),message:"Activation Successful"});
  }catch(e){console.error("Start VIP Channel activation",e);res.status(e.status||500).json({success:false,message:e.message||"Unable to start activation"});}
  finally{if(session)await session.endSession();}
 });
