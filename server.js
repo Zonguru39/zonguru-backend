@@ -717,7 +717,6 @@ app.post("/api/auth/register",async(req,res)=>{
       if(!control.registrationEnabled)return res.status(403).json({success:false,message:"Sweet VIP Channel registration is temporarily disabled"});
     }
     const deviceId=String(body.deviceId||"").trim().toLowerCase();
-    const dobInput=String(body.dateOfBirth||"").trim();
     if(isVipChannelRegistration&&!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(deviceId))return res.status(400).json({success:false,message:"Unable to verify this device. Please refresh the page and try again."});
     const registrationDeviceHash=isVipChannelRegistration?crypto.createHash("sha256").update("sweet-device-v1:"+deviceId).digest("hex"):"";
     const registrationIp=requestDeviceDetails(req).ip;
@@ -732,16 +731,10 @@ app.post("/api/auth/register",async(req,res)=>{
     if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return res.status(400).json({success:false,message:"Enter a valid email address"});
     if(phone.replace(/\D/g,"").length<6)return res.status(400).json({success:false,message:"Enter a valid phone number"});
     if(isVipChannelRegistration){
-      if(!/^\+[1-9]\d{6,14}$/.test(phone))return res.status(400).json({success:false,message:"Choose a country code and enter a valid phone number"});
-      if(!/^\d{4}-\d{2}-\d{2}$/.test(dobInput))return res.status(400).json({success:false,message:"Enter your full date of birth"});
-      dateOfBirth=new Date(dobInput+"T00:00:00.000Z");
-      if(!Number.isFinite(dateOfBirth.getTime())||dateOfBirth.toISOString().slice(0,10)!==dobInput)return res.status(400).json({success:false,message:"Enter a valid date of birth"});
-      const now=new Date();
-      let age=now.getUTCFullYear()-dateOfBirth.getUTCFullYear();
-      const birthdayNotReached=now.getUTCMonth()<dateOfBirth.getUTCMonth()||(now.getUTCMonth()===dateOfBirth.getUTCMonth()&&now.getUTCDate()<dateOfBirth.getUTCDate());
-      if(birthdayNotReached)age--;
-      if(age<18)return res.status(403).json({success:false,message:"You must be at least 18 years old to register"});
-      if(dateOfBirth.getTime()>Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),now.getUTCDate()))return res.status(400).json({success:false,message:"Date of birth cannot be in the future"});
+      const phoneDigits=phone.replace(/\D/g,"");
+      if(phoneDigits.length<6||phoneDigits.length>15)return res.status(400).json({success:false,message:"Enter a valid phone number (6 to 15 digits)"});
+      // Date of birth is no longer collected on the Sweet registration page.
+      dateOfBirth=null;
     }
     if(password.length<6)return res.status(400).json({success:false,message:"Password must be at least 6 characters"});
     if(!inviteCode)return res.status(400).json({success:false,message:"Invite code is required to register"});
