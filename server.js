@@ -2518,6 +2518,58 @@ app.put("/api/internal/sweet-auto-replies",async(req,res)=>{
   }
 });
 
+app.get("/api/admin/sweet-auto-replies",auth,async(req,res)=>{
+  if(req.auth?.adminType!=="superadmin")return res.status(403).json({success:false,message:"Main admin only"});
+  try{
+    const row=await PlatformSetting.findOne({key:"vip_channel_control"}).lean();
+    const value=row&&row.value&&typeof row.value==="object"?row.value:{};
+    res.set("Cache-Control","no-store");
+    res.json({success:true,messages:sweetSupportAutoReplyMessages(value)});
+  }catch(error){
+    console.error("Sweet auto reply admin read:",error.message);
+    res.status(500).json({success:false,message:"Unable to load Sweet auto reply messages"});
+  }
+});
+app.put("/api/admin/sweet-auto-replies",auth,async(req,res)=>{
+  if(req.auth?.adminType!=="superadmin")return res.status(403).json({success:false,message:"Main admin only"});
+  try{
+    const supplied=req.body?.messages;
+    if(!supplied||typeof supplied!=="object"||Array.isArray(supplied))
+      return res.status(400).json({success:false,message:"Auto reply messages are required"});
+    const messages={};
+    for(const key of Object.keys(SWEET_SUPPORT_AUTO_REPLY_DEFAULTS)){
+      const value=String(supplied[key]??"").trim();
+      const maxLength=key==="closing"?500:2000;
+      if(key!=="closing"&&!value)
+        return res.status(400).json({success:false,message:"Every auto reply message must contain text"});
+      if(value.length>maxLength)
+        return res.status(400).json({success:false,message:key+" message is too long"});
+      messages[key]=value;
+    }
+    const row=await PlatformSetting.findOne({key:"vip_channel_control"}).lean();
+    const current=row&&row.value&&typeof row.value==="object"?row.value:{};
+    const updatedAt=new Date();
+    const next={...current,autoReplyMessages:messages};
+    await PlatformSetting.findOneAndUpdate(
+      {key:"vip_channel_control"},
+      {$set:{value:next,updatedAt}},
+      {upsert:true,new:true,setDefaultsOnInsert:true}
+    );
+    const forwarded=String(req.headers["x-forwarded-for"]||"").split(",")[0].trim();
+    const ip=(forwarded||String(req.ip||"unknown")).replace(/^::ffff:/,"").slice(0,64);
+    await VipChannelControlAudit.create({
+      actor:String(req.auth.username||"main-admin").slice(0,100),
+      changes:{autoReplyMessages:"updated"},
+      ip,createdAt:updatedAt
+    });
+    res.set("Cache-Control","no-store");
+    res.json({success:true,messages,message:"Sweet auto reply messages saved"});
+  }catch(error){
+    console.error("Sweet auto reply admin update:",error.message);
+    res.status(500).json({success:false,message:"Unable to save Sweet auto reply messages"});
+  }
+});
+
 app.post("/api/chat/session/open",auth,async(req,res)=>{
   try{
     await User.collection.updateOne({_id:new mongoose.Types.ObjectId(req.auth.id)},{$set:{customerServiceAutoReplyPaused:false,customerServiceAutoReplyPausedAt:null}});
