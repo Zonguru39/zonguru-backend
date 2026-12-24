@@ -2459,6 +2459,65 @@ async function sweetSupportAutoReply(userText,hasImage=false){
   return closing?String(answer)+" "+closing:String(answer);
 }
 
+function sweetSupportAutoReplyMessages(value){
+  const saved=value&&typeof value.autoReplyMessages==="object"&&value.autoReplyMessages?value.autoReplyMessages:{};
+  return Object.fromEntries(Object.keys(SWEET_SUPPORT_AUTO_REPLY_DEFAULTS).map(key=>[
+    key,typeof saved[key]==="string"?saved[key]:SWEET_SUPPORT_AUTO_REPLY_DEFAULTS[key]
+  ]));
+}
+function authorizeSweetSupportSettingsBridge(req,res){
+  const key=String(req.headers["x-deposit-settings-key"]||"");
+  if(!process.env.DEPOSIT_SETTINGS_KEY||key!==process.env.DEPOSIT_SETTINGS_KEY){
+    res.status(401).json({success:false,message:"Unauthorized"});
+    return false;
+  }
+  return true;
+}
+app.get("/api/internal/sweet-auto-replies",async(req,res)=>{
+  if(!authorizeSweetSupportSettingsBridge(req,res))return;
+  try{
+    const row=await PlatformSetting.findOne({key:"vip_channel_control"}).lean();
+    const value=row&&row.value&&typeof row.value==="object"?row.value:{};
+    res.set("Cache-Control","no-store");
+    res.json({success:true,messages:sweetSupportAutoReplyMessages(value)});
+  }catch(error){
+    console.error("Sweet auto reply settings read:",error.message);
+    res.status(500).json({success:false,message:"Unable to load Sweet auto reply messages"});
+  }
+});
+app.put("/api/internal/sweet-auto-replies",async(req,res)=>{
+  if(!authorizeSweetSupportSettingsBridge(req,res))return;
+  try{
+    const supplied=req.body?.messages;
+    if(!supplied||typeof supplied!=="object"||Array.isArray(supplied))
+      return res.status(400).json({success:false,message:"Auto reply messages are required"});
+    const messages={};
+    for(const key of Object.keys(SWEET_SUPPORT_AUTO_REPLY_DEFAULTS)){
+      const value=String(supplied[key]??"").trim();
+      const maxLength=key==="closing"?500:2000;
+      if(key!=="closing"&&!value)
+        return res.status(400).json({success:false,message:"Every auto reply message must contain text"});
+      if(value.length>maxLength)
+        return res.status(400).json({success:false,message:key+" message is too long"});
+      messages[key]=value;
+    }
+    const row=await PlatformSetting.findOne({key:"vip_channel_control"}).lean();
+    const current=row&&row.value&&typeof row.value==="object"?row.value:{};
+    const updatedAt=new Date();
+    const next={...current,autoReplyMessages:messages};
+    await PlatformSetting.findOneAndUpdate(
+      {key:"vip_channel_control"},
+      {$set:{value:next,updatedAt}},
+      {upsert:true,new:true,setDefaultsOnInsert:true}
+    );
+    res.set("Cache-Control","no-store");
+    res.json({success:true,messages,message:"Sweet auto reply messages saved"});
+  }catch(error){
+    console.error("Sweet auto reply settings update:",error.message);
+    res.status(500).json({success:false,message:"Unable to save Sweet auto reply messages"});
+  }
+});
+
 app.post("/api/chat/session/open",auth,async(req,res)=>{
   try{
     await User.collection.updateOne({_id:new mongoose.Types.ObjectId(req.auth.id)},{$set:{customerServiceAutoReplyPaused:false,customerServiceAutoReplyPausedAt:null}});
