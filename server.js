@@ -2419,31 +2419,44 @@ async function getSweetSupportAutoReplyEnabled(){
   return value.autoReplyEnabled!==false;
 }
 
-function sweetSupportAutoReply(userText,hasImage=false){
+const SWEET_SUPPORT_AUTO_REPLY_DEFAULTS=Object.freeze({
+  agent:"Your request to speak with a customer service agent has been received. Our team will review your message and assist you shortly.",
+  deposit:"For deposit assistance, please check your Deposit History and review the transaction status. If it is still pending or has failed, please share the transaction reference or a screenshot so our team can investigate. Never share your password or verification codes.",
+  withdrawal:"For withdrawal assistance, please check your Withdrawal History and confirm the current status. If you see an error or the request is delayed, please share the transaction reference and the error message. Never share your password or verification codes.",
+  account:"For account assistance, please tell us whether you cannot sign in, verify your account, or update your details, and include the exact error message. For your security, do not send your password or one-time verification codes.",
+  vip:"For VIP level assistance, please check the requirements shown in your VIP section and tell us your current level and the requirement you are asking about. Our team can review your account details.",
+  commission:"For commission assistance, please check your order or task history and share the related reference, expected amount, and credited amount. Our team can review the calculation.",
+  order:"For order or task assistance, please open your Order History and check the current status. Share the order reference and any error message so our team can investigate.",
+  greeting:"Hello! Thank you for contacting Sweet Customer Support. Please describe the issue you need help with, and I will guide you to the right support information.",
+  image:"Thank you for sharing the image. Our customer service team will review it. If possible, please also describe the issue and include the related transaction or order reference.",
+  fallback:"Thank you for contacting Sweet Customer Support. I can help with deposits, withdrawals, account access, VIP levels, commissions, and orders. Please share a few more details about the issue so we can guide you.",
+  closing:"Our customer service team will contact you as soon as possible."
+});
+
+async function sweetSupportAutoReply(userText,hasImage=false){
   const text=String(userText||"").toLowerCase();
-  let answer="";
-  if(/\b(agent|human|person|representative|live support)\b/.test(text)){
-    answer="Your request to speak with a customer service agent has been received. Our team will review your message and assist you shortly.";
-  }else if(/\b(deposit|top.?up|add funds|payment|funding)\b/.test(text)){
-    answer="For deposit assistance, please check your Deposit History and review the transaction status. If it is still pending or has failed, please share the transaction reference or a screenshot so our team can investigate. Never share your password or verification codes.";
-  }else if(/\b(withdraw|withdrawal|cash.?out|payout)\b/.test(text)){
-    answer="For withdrawal assistance, please check your Withdrawal History and confirm the current status. If you see an error or the request is delayed, please share the transaction reference and the error message. Never share your password or verification codes.";
-  }else if(/\b(login|log in|sign.?in|password|account|verification|verify)\b/.test(text)){
-    answer="For account assistance, please tell us whether you cannot sign in, verify your account, or update your details, and include the exact error message. For your security, do not send your password or one-time verification codes.";
-  }else if(/\b(vip|level|upgrade|membership)\b/.test(text)){
-    answer="For VIP level assistance, please check the requirements shown in your VIP section and tell us your current level and the requirement you are asking about. Our team can review your account details.";
-  }else if(/\b(commission|profit|earning|income|rate)\b/.test(text)){
-    answer="For commission assistance, please check your order or task history and share the related reference, expected amount, and credited amount. Our team can review the calculation.";
-  }else if(/\b(order|task|product|activation|complete)\b/.test(text)){
-    answer="For order or task assistance, please open your Order History and check the current status. Share the order reference and any error message so our team can investigate.";
-  }else if(/\b(hello|hi|hey|good morning|good afternoon|good evening)\b/.test(text)){
-    answer="Hello! Thank you for contacting Sweet Customer Support. Please describe the issue you need help with, and I will guide you to the right support information.";
-  }else if(hasImage){
-    answer="Thank you for sharing the image. Our customer service team will review it. If possible, please also describe the issue and include the related transaction or order reference.";
-  }else{
-    answer="Thank you for contacting Sweet Customer Support. I can help with deposits, withdrawals, account access, VIP levels, commissions, and orders. Please share a few more details about the issue so we can guide you.";
+  let key="fallback";
+  if(/\\b(agent|human|person|representative|live support)\\b/.test(text))key="agent";
+  else if(/\\b(deposit|top.?up|add funds|payment|funding)\\b/.test(text))key="deposit";
+  else if(/\\b(withdraw|withdrawal|cash.?out|payout)\\b/.test(text))key="withdrawal";
+  else if(/\\b(login|log in|sign.?in|password|account|verification|verify)\\b/.test(text))key="account";
+  else if(/\\b(vip|level|upgrade|membership)\\b/.test(text))key="vip";
+  else if(/\\b(commission|profit|earning|income|rate)\\b/.test(text))key="commission";
+  else if(/\\b(order|task|product|activation|complete)\\b/.test(text))key="order";
+  else if(/\\b(hello|hi|hey|good morning|good afternoon|good evening)\\b/.test(text))key="greeting";
+  else if(hasImage)key="image";
+
+  let saved={};
+  try{
+    const row=await PlatformSetting.findOne({key:"vip_channel_control"}).lean();
+    const value=row&&row.value&&typeof row.value==="object"?row.value:{};
+    saved=value.autoReplyMessages&&typeof value.autoReplyMessages==="object"?value.autoReplyMessages:{};
+  }catch(error){
+    console.error("Sweet support auto reply settings read:",error.message);
   }
-  return answer+" Our customer service team will contact you as soon as possible.";
+  const answer=typeof saved[key]==="string"?saved[key]:SWEET_SUPPORT_AUTO_REPLY_DEFAULTS[key];
+  const closing=typeof saved.closing==="string"?saved.closing:SWEET_SUPPORT_AUTO_REPLY_DEFAULTS.closing;
+  return closing?String(answer)+" "+closing:String(answer);
 }
 
 app.post("/api/chat/session/open",auth,async(req,res)=>{
@@ -2484,7 +2497,7 @@ app.post("/api/chat/send",auth,async(req,res)=>{
       if(userState?.customerServiceAutoReplyPaused!==true&&autoReplyEnabled)botMessage=await Message.create({
         userId:req.auth.id,
         subject:"Customer Service",
-        text:sweetSupportAutoReply(text,!!image),
+        text:await sweetSupportAutoReply(text,!!image),
         sender:"bot",
         senderName:"Sweet Support Assistant",
         read:true,
