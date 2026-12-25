@@ -1259,7 +1259,7 @@ async function settleDueActivations(){
      syncLegacyBalance(user);
      await user.save({session});
      await Transaction.create([{userId:user._id,type:"activation_refund",amount:refund,currency:"USDT",convertedAmountUSDT:refund,status:"approved",note:"VIP Channel activation failed refund: "+activation.orderNumber}],{session});
-     await Notification.create([{userId:user._id,type:"activation_failed",title:"Activation Failed",text:"Your activation was marked FAILED by an administrator. The original activation amount has been refunded to your balance.",metadata:{activationId:String(activation._id),orderNumber:activation.orderNumber,refundUSDT:refund}}],{session});
+     await Notification.create([{userId:user._id,type:"activation_failed",title:"Activation Failed",text:"Your activation was failed.",metadata:{activationId:String(activation._id),orderNumber:activation.orderNumber,refundUSDT:refund}}],{session});
     }else{
      const credit=Number((Number(activation.amountUSDT)+Number(activation.profitUSDT)).toFixed(2));
      setWalletBalance(user,"USDT",Number((Number(wallet.USDT||0)+credit).toFixed(2)));
