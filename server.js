@@ -1279,6 +1279,7 @@ const vipActivationSettlementTimer=setInterval(()=>{
  if(mongoose.connection.readyState===1)settleDueActivations().catch(e=>console.error("VIP Channel activation scheduler",e));
 },15000);
 if(typeof vipActivationSettlementTimer.unref==="function")vipActivationSettlementTimer.unref();
+// Failed-pending activations remain visible as active work until completesAt is reached.
 app.get("/api/me/vip-channel/activations",auth,vipChannelAccess,async(req,res)=>{
  if(!vipChannelUserOnly(req,res))return;
  try{
