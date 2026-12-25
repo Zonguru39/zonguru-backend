@@ -1289,7 +1289,7 @@ function getVipChannelGlobalOrder(nowMs=Date.now()){
  const cycle=Math.max(0,Math.floor((nowMs-VIP_GLOBAL_ORDER_EPOCH)/VIP_GLOBAL_ORDER_INTERVAL_MS));
  const startsAt=VIP_GLOBAL_ORDER_EPOCH+cycle*VIP_GLOBAL_ORDER_INTERVAL_MS;
  const endsAt=startsAt+VIP_GLOBAL_ORDER_INTERVAL_MS;
- return {orderId:String(100000000000000n+BigInt(cycle)),startsAt,endsAt,serverNow:nowMs,intervalSeconds:300};
+ return {orderId:String(1000000000+cycle),startsAt,endsAt,serverNow:nowMs,intervalSeconds:300};
 }
 app.get("/api/me/vip-channel/global-order",auth,vipChannelAccess,async(req,res)=>{
  if(!vipChannelUserOnly(req,res))return;
