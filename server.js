@@ -1280,6 +1280,22 @@ const vipActivationSettlementTimer=setInterval(()=>{
 },15000);
 if(typeof vipActivationSettlementTimer.unref==="function")vipActivationSettlementTimer.unref();
 // Failed-pending activations remain visible as active work until completesAt is reached.
+// One deterministic five-minute order cycle shared by every Sweet user.
+// The cycle is derived from UTC server time, so it continues across restarts and
+// does not depend on anyone opening the Activation Page.
+const VIP_GLOBAL_ORDER_EPOCH=Date.UTC(2026,0,1,0,0,0);
+const VIP_GLOBAL_ORDER_INTERVAL_MS=5*60*1000;
+function getVipChannelGlobalOrder(nowMs=Date.now()){
+ const cycle=Math.max(0,Math.floor((nowMs-VIP_GLOBAL_ORDER_EPOCH)/VIP_GLOBAL_ORDER_INTERVAL_MS));
+ const startsAt=VIP_GLOBAL_ORDER_EPOCH+cycle*VIP_GLOBAL_ORDER_INTERVAL_MS;
+ const endsAt=startsAt+VIP_GLOBAL_ORDER_INTERVAL_MS;
+ return {orderId:String(100000000000000n+BigInt(cycle)),startsAt,endsAt,serverNow:nowMs,intervalSeconds:300};
+}
+app.get("/api/me/vip-channel/global-order",auth,vipChannelAccess,async(req,res)=>{
+ if(!vipChannelUserOnly(req,res))return;
+ res.set("Cache-Control","no-store, no-cache, must-revalidate");
+ res.json({success:true,...getVipChannelGlobalOrder()});
+});
 app.get("/api/me/vip-channel/activations",auth,vipChannelAccess,async(req,res)=>{
  if(!vipChannelUserOnly(req,res))return;
  try{
