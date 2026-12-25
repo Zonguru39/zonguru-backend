@@ -1254,12 +1254,8 @@ async function settleDueActivations(){
     if(!user)throw new Error("Activation owner not found");
     const wallet=walletMap(user);
     if(wasFailed){
-     const refund=Number(Number(activation.amountUSDT||0).toFixed(2));
-     setWalletBalance(user,"USDT",Number((Number(wallet.USDT||0)+refund).toFixed(2)));
-     syncLegacyBalance(user);
-     await user.save({session});
-     await Transaction.create([{userId:user._id,type:"activation_refund",amount:refund,currency:"USDT",convertedAmountUSDT:refund,status:"approved",note:"VIP Channel activation failed refund: "+activation.orderNumber}],{session});
-     await Notification.create([{userId:user._id,type:"activation_failed",title:"Activation Failed",text:"Your activation was failed.",metadata:{activationId:String(activation._id),orderNumber:activation.orderNumber,refundUSDT:refund}}],{session});
+     // Failed activations keep the original debit; do not refund the principal.
+     await Notification.create([{userId:user._id,type:"activation_failed",title:"Activation Failed",text:"Your activation was failed.",metadata:{activationId:String(activation._id),orderNumber:activation.orderNumber}}],{session});
     }else{
      const credit=Number((Number(activation.amountUSDT)+Number(activation.profitUSDT)).toFixed(2));
      setWalletBalance(user,"USDT",Number((Number(wallet.USDT||0)+credit).toFixed(2)));
