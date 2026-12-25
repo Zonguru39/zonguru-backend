@@ -299,7 +299,7 @@ const ActivationSchema=new mongoose.Schema({
  currency:{type:String,default:"USDT"},
  profitRate:{type:Number,required:true},
  profitUSDT:{type:Number,required:true},
- status:{type:String,enum:["active","completed","failed_pending","failed"],default:"active",index:true},
+ status:{type:String,enum:["active","completed","failed_pending","success_pending","failed"],default:"active",index:true},
  failedRequestedAt:{type:Date,default:null},
  failedBy:{type:String,default:""},
  startedAt:{type:Date,default:Date.now},
@@ -1238,14 +1238,14 @@ app.get("/api/me/vip-channel/support",auth,vipChannelAccess,async(req,res)=>{
 });
 
 async function settleDueActivations(){
- const due=await Activation.find({status:{$in:["active","failed_pending"]},completesAt:{$lte:new Date()}}).select("_id").limit(150).lean();
+ const due=await Activation.find({status:{$in:["active","failed_pending","success_pending"]},completesAt:{$lte:new Date()}}).select("_id").limit(150).lean();
  for(const row of due){
   let session;
   try{
    session=await mongoose.startSession();
    await session.withTransaction(async()=>{
     const current=await Activation.findById(row._id).session(session);
-    if(!current||!["active","failed_pending"].includes(current.status)||new Date(current.completesAt)>new Date())return;
+    if(!current||!["active","failed_pending","success_pending"].includes(current.status)||new Date(current.completesAt)>new Date())return;
     const wasFailed=current.status==="failed_pending";
     const nextStatus=wasFailed?"failed":"completed";
     const activation=await Activation.findOneAndUpdate({_id:row._id,status:current.status,completesAt:{$lte:new Date()}},{$set:{status:nextStatus,completedAt:new Date()}},{new:true,session});
