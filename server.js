@@ -299,7 +299,9 @@ const ActivationSchema=new mongoose.Schema({
  currency:{type:String,default:"USDT"},
  profitRate:{type:Number,required:true},
  profitUSDT:{type:Number,required:true},
- status:{type:String,enum:["active","completed"],default:"active",index:true},
+ status:{type:String,enum:["active","completed","failed_pending","failed"],default:"active",index:true},
+ failedRequestedAt:{type:Date,default:null},
+ failedBy:{type:String,default:""},
  startedAt:{type:Date,default:Date.now},
  completesAt:{type:Date,required:true,index:true},
  completedAt:{type:Date,default:null}
@@ -1236,24 +1238,37 @@ app.get("/api/me/vip-channel/support",auth,vipChannelAccess,async(req,res)=>{
 });
 
 async function settleDueActivations(){
- const due=await Activation.find({status:"active",completesAt:{$lte:new Date()}}).select("_id").limit(100).lean();
+ const due=await Activation.find({status:{$in:["active","failed_pending"]},completesAt:{$lte:new Date()}}).select("_id").limit(150).lean();
  for(const row of due){
   let session;
   try{
    session=await mongoose.startSession();
    await session.withTransaction(async()=>{
-    const activation=await Activation.findOneAndUpdate({_id:row._id,status:"active",completesAt:{$lte:new Date()}},{$set:{status:"completed",completedAt:new Date()}},{new:true,session});
+    const current=await Activation.findById(row._id).session(session);
+    if(!current||!["active","failed_pending"].includes(current.status)||new Date(current.completesAt)>new Date())return;
+    const wasFailed=current.status==="failed_pending";
+    const nextStatus=wasFailed?"failed":"completed";
+    const activation=await Activation.findOneAndUpdate({_id:row._id,status:current.status,completesAt:{$lte:new Date()}},{$set:{status:nextStatus,completedAt:new Date()}},{new:true,session});
     if(!activation)return;
     const user=await User.findById(activation.userId).session(session);
     if(!user)throw new Error("Activation owner not found");
     const wallet=walletMap(user);
-    const credit=Number((Number(activation.amountUSDT)+Number(activation.profitUSDT)).toFixed(2));
-    setWalletBalance(user,"USDT",Number((Number(wallet.USDT||0)+credit).toFixed(2)));
-    user.totalProfit=Number((Number(user.totalProfit||0)+Number(activation.profitUSDT)).toFixed(2));
-    syncLegacyBalance(user);
-    await user.save({session});
-    await Transaction.create([{userId:user._id,type:"activation_return",amount:credit,currency:"USDT",convertedAmountUSDT:credit,status:"approved",note:"VIP Channel activation completed: "+activation.orderNumber}],{session});
-    await Notification.create([{userId:user._id,type:"activation_completed",title:"Activation Successful",text:"Your activation has completed. Principal and configured profit were credited to your balance.",metadata:{activationId:String(activation._id),orderNumber:activation.orderNumber,profitUSDT:activation.profitUSDT}}],{session});
+    if(wasFailed){
+     const refund=Number(Number(activation.amountUSDT||0).toFixed(2));
+     setWalletBalance(user,"USDT",Number((Number(wallet.USDT||0)+refund).toFixed(2)));
+     syncLegacyBalance(user);
+     await user.save({session});
+     await Transaction.create([{userId:user._id,type:"activation_refund",amount:refund,currency:"USDT",convertedAmountUSDT:refund,status:"approved",note:"VIP Channel activation failed refund: "+activation.orderNumber}],{session});
+     await Notification.create([{userId:user._id,type:"activation_failed",title:"Activation Failed",text:"Your activation was marked FAILED by an administrator. The original activation amount has been refunded to your balance.",metadata:{activationId:String(activation._id),orderNumber:activation.orderNumber,refundUSDT:refund}}],{session});
+    }else{
+     const credit=Number((Number(activation.amountUSDT)+Number(activation.profitUSDT)).toFixed(2));
+     setWalletBalance(user,"USDT",Number((Number(wallet.USDT||0)+credit).toFixed(2)));
+     user.totalProfit=Number((Number(user.totalProfit||0)+Number(activation.profitUSDT||0)).toFixed(2));
+     syncLegacyBalance(user);
+     await user.save({session});
+     await Transaction.create([{userId:user._id,type:"activation_return",amount:credit,currency:"USDT",convertedAmountUSDT:credit,status:"approved",note:"VIP Channel activation completed: "+activation.orderNumber}],{session});
+     await Notification.create([{userId:user._id,type:"activation_completed",title:"Activation Successful",text:"Your activation has completed. Principal and configured profit were credited to your balance.",metadata:{activationId:String(activation._id),orderNumber:activation.orderNumber,profitUSDT:activation.profitUSDT}}],{session});
+    }
    });
   }catch(e){console.error("Settle VIP Channel activation",row._id,e.message);}
   finally{if(session)await session.endSession();}
