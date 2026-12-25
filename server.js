@@ -1287,7 +1287,7 @@ app.get("/api/me/vip-channel/activations",auth,vipChannelAccess,async(req,res)=>
    Activation.find({userId:req.auth.id}).sort({startedAt:-1}).limit(100).lean(),
    User.findById(req.auth.id)
   ]);
-  const active=items.find(x=>x.status==="active")||null;
+  const active=items.find(x=>["active","failed_pending","success_pending"].includes(String(x.status||"")))||null;
   res.set("Cache-Control","no-store");
   res.json({success:true,items,active,balanceUSDT:Number(walletMap(user||{}).USDT||0)});
  }catch(e){console.error("Load VIP Channel activations",e);res.status(500).json({success:false,message:"Unable to load activation records"});}
