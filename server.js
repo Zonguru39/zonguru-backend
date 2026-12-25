@@ -291,7 +291,7 @@ const Transaction=mongoose.model("Transaction",TransactionSchema);
 const ActivationSchema=new mongoose.Schema({
  activationId:{type:String,default:generateNumericRecordId,index:true},
  userId:{type:mongoose.Schema.Types.ObjectId,required:true,index:true},
- orderNumber:{type:String,required:true,unique:true,index:true},
+ orderNumber:{type:String,required:true,index:true},
  title:{type:String,default:"VIP Channel Activation"},
  choice:{type:String,default:"Pure"},
  amountUSDT:{type:Number,required:true,min:0.01},
@@ -1335,24 +1335,26 @@ app.post("/api/me/vip-channel/activations",auth,vipChannelAccess,async(req,res)=
   if(!Number.isFinite(rate)||rate<0||rate>100)return res.status(503).json({success:false,message:"Activation profit rate is not configured"});
   if(amountUSDT<minActivationUSDT||amountUSDT>maxActivationUSDT)
    return res.status(400).json({success:false,message:"Activation amount is outside the allowed range",minActivationUSDT,maxActivationUSDT});
-  const durationSeconds=Number(req.body?.durationSeconds??300);
-  if(![60,180,300].includes(durationSeconds))return res.status(400).json({success:false,message:"Invalid activation duration"});
-  const now=new Date(),completesAt=new Date(now.getTime()+durationSeconds*1000);
-  session=await mongoose.startSession();let created=[];
+  session=await mongoose.startSession();let created=[],assignedGlobalOrder=null;
   await session.withTransaction(async()=>{
    const user=await User.findById(req.auth.id).session(session);
    if(!user||user.role!=="user")throw Object.assign(new Error("User not found"),{status:404});
+   // Assign all activations to the same server-authoritative five-minute global cycle.
+   assignedGlobalOrder=getVipChannelGlobalOrder();
+   const startedAt=new Date(assignedGlobalOrder.serverNow);
+   const completesAt=new Date(assignedGlobalOrder.endsAt);
    // Allow multiple independent active orders for the same user.
    const wallet=walletMap(user),available=Number(wallet.USDT||0);
    if(available<totalAmountUSDT)throw Object.assign(new Error("Insufficient balance"),{status:400});
    setWalletBalance(user,"USDT",Number((available-totalAmountUSDT).toFixed(2)));
    syncLegacyBalance(user);await user.save({session});
    const docs=choices.map(choice=>({
-    userId:user._id,activationId:generateNumericRecordId(),orderNumber:generateNumericRecordId(),
+    userId:user._id,activationId:generateNumericRecordId(),orderNumber:assignedGlobalOrder.orderId,
     title:String(req.body?.title||"VIP Channel Activation").slice(0,120),choice,
     amountUSDT,displayAmount:Number(amount.toFixed(2)),currency,profitRate:rate,
-    profitUSDT:Number((amountUSDT*rate/100).toFixed(2)),status:"active",startedAt:now,completesAt
+    profitUSDT:Number((amountUSDT*rate/100).toFixed(2)),status:"active",startedAt,completesAt
    }));
+
    created=await Activation.create(docs,{session,ordered:true});
    await Transaction.create(created.map(activation=>({
     userId:user._id,type:"activation_debit",amount,currency,convertedAmountUSDT:amountUSDT,status:"approved",
@@ -1360,7 +1362,8 @@ app.post("/api/me/vip-channel/activations",auth,vipChannelAccess,async(req,res)=
    })),{session,ordered:true});
   });
   const refreshedUser=await User.findById(req.auth.id).lean();
-  res.status(201).json({success:true,activation:created[0],activations:created,balanceUSDT:Number(Number(walletMap(refreshedUser||{}).USDT||0).toFixed(2)),message:"Activation Successful"});
+  res.set("Cache-Control","no-store");
+  res.status(201).json({success:true,activation:created[0],activations:created,globalOrder:assignedGlobalOrder,balanceUSDT:Number(Number(walletMap(refreshedUser||{}).USDT||0).toFixed(2)),message:"Activation Successful"});
  }catch(e){console.error("Start VIP Channel activation",e);res.status(e.status||500).json({success:false,message:e.message||"Unable to start activation"});}
  finally{if(session)await session.endSession();}
 });
@@ -3247,6 +3250,10 @@ async function start(){
   try{await User.collection.dropIndex("sweet_registration_device_unique");}
   catch(indexError){if(indexError?.codeName!=="IndexNotFound"&&indexError?.code!==27)console.warn("Sweet device index migration:",indexError.message);}
   await User.collection.createIndex({registrationDeviceHash:1},{partialFilterExpression:{registrationDeviceHash:{$type:"string"}},name:"sweet_registration_device_lookup"});
+   // Global order IDs are shared by many activation documents; replace the old unique index.
+   try{await Activation.collection.dropIndex("orderNumber_1");}
+   catch(indexError){if(indexError?.codeName!=="IndexNotFound"&&indexError?.code!==27)throw indexError;}
+   await Activation.collection.createIndex({orderNumber:1},{name:"orderNumber_1"});
   // Do not rewrite existing user balances during server startup. User balances
   // must remain unchanged; wallet normalization requires an explicit, audited recovery.
   await ensureProductCatalog();
